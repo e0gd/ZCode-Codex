@@ -279,6 +279,27 @@ Verified with the official Windows Codex binary and an isolated local Responses 
 
 A child must expose its admitted task input and available tool inputs/results while its turn remains in progress, including tool-only work with no assistant prose until the final answer. `turn/started` publishes a running observation; waiting for the first agentMessage is not sufficient. Standard command output deltas update the existing bounded Bash preview through Core ToolCallProgress, without inventing tool completion.
 
+### Child observation memory budget (2026-11-07)
+
+Native child observations are live UI facts, not a second transcript store. The adapter
+keeps each running child tool's output tail bounded to 4096 UTF-16 code units before
+publishing the observation, with incremental total-byte and line counters. This
+prevents a long-running command from making every successive delta carry an
+ever-growing string. Core compares observation scalars and item fields directly and
+keeps immutable item references in its existing item map; it must not
+`JSON.stringify` or `structuredClone` the complete observation on every delta. The
+existing final tool result and persisted part remain authoritative, while the live
+preview is allowed to be truncated. Regression coverage must feed many output deltas
+whose cumulative size exceeds the observation budget and assert bounded retained
+output, exact progress totals, unchanged final output, and a single completed tool result.
+
+Retained previews must own their bounded string storage: a V8 substring can keep
+its entire large source string alive. A tail-length check alone is insufficient.
+Copy only the bounded UTF-16 tail at both observation and preview boundaries,
+preserving code units even when a surrogate pair crosses a chunk/cut boundary.
+An isolated four-child output flood must stay within a fixed small heap budget;
+the same scenario on the prior implementation must demonstrate the regression.
+
 Official Codex 0.166's new `functions.exec` path can omit tool items from live notifications and even from running `thread/read`/`thread/items/list` responses. Its official rollout already contains the executed custom/function calls and results while the child is still running. For these missing facts, the adapter may observe only the rollout path returned by `thread/read` for an already trusted child ID. Resolve and constrain that path to the managed Codex home's sessions directory, read incrementally with bounded buffers, and whitelist actual child user/agent task messages, function/custom calls and their matching results. Do not expose system/developer instructions, hidden reasoning, encrypted content or unrelated thread history. Calls and results keep their official call IDs and are deduplicated with live item facts by the existing child observer. The transport reader owns only its file cursor; Core remains the sole child-session persistence owner.
 
 This is read-only observation of official execution. It must not resume/fork/replay a child, send model input or run a second executor. Periodic reads operate only on current trusted running children, serialize with incoming observations, reject retired turns, and stop on completion, cancellation, failure or disposal. Final available facts are drained before accepting a child terminal. The first persisted child turn should carry its actual available task input; a display path is not a substitute for that input. Missing rollout facts do not manufacture success. Keep the normal agent text path, authoritative child terminals and parent-first completion behavior.

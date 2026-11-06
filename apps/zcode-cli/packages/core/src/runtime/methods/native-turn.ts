@@ -16,18 +16,22 @@ import type {
 import type { AgentRuntimeInternal } from "../internal.js";
 import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId } from "@zcode/contracts";
 import { linkAbortSignal } from "../../tool/executor/timeout.js";
+import { isDeepStrictEqual } from "node:util";
 
 const NATIVE_APPROVAL_RULE_ID = "native-codex";
 const NATIVE_APPROVAL_REASON = "Official Codex requests approval";
 const NATIVE_CHILD_PREVIEW_MAX_CHARACTERS = 4096;
 const NATIVE_CHILD_SHORT_PREVIEW_LINES = 5;
 
-function nativeChildOutputPreview(output: string): ExecutionOutputPreview {
-  const fullText = output.slice(-NATIVE_CHILD_PREVIEW_MAX_CHARACTERS);
+function nativeChildOutputPreview(output: string, totals?: { outputBytes?: number; outputLines?: number }): ExecutionOutputPreview {
+  // V8 的短 substring 可能仍持有整段命令输出；进度事件保留每个旧 backing string，
+  // 即使每条只有 4096 字符，也会按累计输出的平方驻留。复制有界 UTF-16 尾部断开引用，
+  // 并保留被截断到 surrogate 中间的原始码元，避免 UTF-8 往返改变展示文本。
+  const fullText = Buffer.from(output.slice(-NATIVE_CHILD_PREVIEW_MAX_CHARACTERS), "utf16le").toString("utf16le");
   let totalLines = output.length ? 1 : 0;
   for (let index = 0; index < output.length; index++) if (output[index] === "\n") totalLines++;
   return { text: fullText.split("\n").slice(-NATIVE_CHILD_SHORT_PREVIEW_LINES).join("\n"), fullText,
-    totalLines, totalBytes: new TextEncoder().encode(output).length, linesEstimated: false };
+    totalLines: totals?.outputLines ?? totalLines, totalBytes: totals?.outputBytes ?? Buffer.byteLength(output), linesEstimated: false };
 }
 
 /** Native provider observations enter the same persisted event stream as regular turns. */
@@ -501,7 +505,12 @@ function createNativeChildWriter(
     let child = children.get(observation.agentId);
     const first = !child;
     const reopening = child && child.observation.status !== "running" && observation.status === "running";
-    if (child && JSON.stringify(child.observation) === JSON.stringify(observation)) return;
+    // adapter 发布不可变 item；不能为去重反复序列化完整工具历史。正文只由 items map 持有。
+    const { items: _items, ...metadata } = observation;
+    if (child && isDeepStrictEqual(child.observation, { ...metadata, items: [] }) && observation.items.length === child.items.size) {
+      const previousItems = child.items;
+      if (observation.items.every(item => isDeepStrictEqual(previousItems.get(item.id), item))) return;
+    }
     if (!child) {
       const parent = await runtime.sessionStore?.getSession(parentId);
       if (runtime.sessionStore && !parent) throw new Error("Native child parent is not persisted");
@@ -510,7 +519,7 @@ function createNativeChildWriter(
         taskType: "subagent_child", slug: childId, title: observation.prompt.slice(0, 160) || "Codex",
         directory: parent.directory, path: parent.path, version: runtime.appVersion, permission: parent.permission,
       });
-      child = { observation, created: Date.now(), items: new Map() };
+      child = { observation: { ...metadata, items: [] }, created: Date.now(), items: new Map() };
       children.set(observation.agentId, child);
     }
     const relation = { agentId: observation.agentId, childSessionId: childId, parentToolCallId: observation.parentToolCallId,
@@ -547,7 +556,7 @@ function createNativeChildWriter(
           ? { ...observedItem, completed: true, failed: true, output: "Native child ended before tool completion" }
           : observedItem;
         const previous = child.items.get(item.id);
-        if (JSON.stringify(previous) === JSON.stringify(item)) continue;
+        if (isDeepStrictEqual(previous, item)) continue;
         const partId = createPartId(`codex_${observation.agentId}_${turnId}_${item.id}`);
         if (item.type === "text") {
           const before = previous?.type === "text" ? previous.text : "";
@@ -569,9 +578,9 @@ function createNativeChildWriter(
           }
           // 原生 child 的命令输出增量此前只留在 observation，运行中的 Bash 行没有进度可显示。
           // 复用既有有界预览；终态仍只由真实 result 驱动，投影会在收口时清掉 preview。
-          if (!item.completed && item.name === "Bash" && item.output && (previous?.type !== "tool" || previous.output !== item.output)) {
+          if (!item.completed && item.name === "Bash" && item.output && (previous?.type !== "tool" || previous.output !== item.output || previous.outputBytes !== item.outputBytes || previous.outputLines !== item.outputLines)) {
             await publish(childId, SessionEventType.ToolCallProgress, { toolCallId: item.id, toolName: item.name,
-              outputPreview: nativeChildOutputPreview(item.output) }, turnId);
+              outputPreview: nativeChildOutputPreview(item.output, item) }, turnId);
           }
           if (item.completed && !previous?.completed) await publish(childId, SessionEventType.ToolCallResult, { toolCallId: item.id, toolName: item.name, result: { success: !item.failed, content: item.output } }, turnId);
         }
@@ -585,9 +594,9 @@ function createNativeChildWriter(
       await publish(parentId, SessionEventType.SubagentStopped, { ...relation, status: observation.status,
         summaryText: observation.items.filter(item => item.type === "text").map(item => item.text).join("\n\n") }, parentTurnId);
     }
-    child.observation = structuredClone(observation);
+    child.observation = { ...metadata, items: [] };
   };
   return { update, async settle(status: "cancelled" | "failed") {
-    for (const child of children.values()) if (child.observation.status === "running") await update({ ...child.observation, status });
+    for (const child of children.values()) if (child.observation.status === "running") await update({ ...child.observation, items: [...child.items.values()], status });
   } };
 }

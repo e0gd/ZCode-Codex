@@ -1,5 +1,10 @@
 # Native Codex adapter
 
+Running child command observations keep a bounded 4096-character output tail and
+incremental total bytes/lines. Final official tool output is unchanged. Published
+items are immutable observations; Core may retain their references until a later
+item replaces them instead of cloning the entire transcript on every delta.
+
 Native command input projection excludes output-only `aggregatedOutput` for both
 parent and child items. Official item data and complete tool results remain intact;
 Core remains the sole persistence and product-projection owner.

@@ -11,9 +11,9 @@ export function nativeCodexChildSessionId(sessionId: string, agentId: string): S
 
 export type NativeSubagentItem =
   | { type: "text"; id: string; text: string; completed: boolean }
-  | { type: "tool"; id: string; name: string; input: Record<string, unknown>; output: string; completed: boolean; failed: boolean };
+  | { type: "tool"; id: string; name: string; input: Record<string, unknown>; output: string; completed: boolean; failed: boolean; outputBytes?: number; outputLines?: number };
 
-/** Complete observations, not commands: Codex remains the sole child executor. */
+/** Immutable observations, not commands: Codex remains the sole child executor. Running output may be a bounded tail with totals. */
 export interface NativeSubagentUpdate {
   type: "subagentUpdated";
   agentId: string;

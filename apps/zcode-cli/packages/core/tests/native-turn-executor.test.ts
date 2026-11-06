@@ -270,6 +270,29 @@ describe("native turn execution", () => {
     expect(persisted?.state).not.toHaveProperty("outputPreview");
   });
 
+  it("uses native output totals when a bounded tail repeats and persists the complete final result once", async () => {
+    const store = createRecordingMessageStore();
+    const tail = "line\n".repeat(820).slice(-4096);
+    const item = { type: "tool" as const, id: "large", name: "Bash", input: { command: "fixture" }, output: tail, completed: false, failed: false };
+    const base = { type: "subagentUpdated" as const, agentId: "child", parentToolCallId: "spawn", prompt: "Large output fixture", agentType: "Codex", turnId: "child-turn", status: "running" as const };
+    const finalOutput = "line\n".repeat(30000);
+    const { runtime, sessionId, eventStore } = fixture({ async execute(input) {
+      await input.onEvent({ ...base, items: [{ ...item, outputBytes: 50000, outputLines: 10001 }] });
+      const next = { ...base, items: [{ ...item, outputBytes: 100000, outputLines: 20001 }] };
+      await input.onEvent(next); await input.onEvent(next);
+      await input.onEvent({ ...base, status: "success", items: [{ ...item, output: finalOutput, completed: true }] });
+      return { text: "", threadId: "parent", toolCallCount: 0 };
+    } }, { sessionStore: store as unknown as SessionStorePort });
+    await runtime.executeTurn("Delegate fixture");
+    const childId = nativeCodexChildSessionId(sessionId, "child");
+    const events = await eventStore.getEvents(childId);
+    const progress = events.filter(event => event.type === SessionEventType.ToolCallProgress);
+    expect(progress).toHaveLength(2);
+    expect(progress[1]?.payload).toMatchObject({ outputPreview: { fullText: tail, totalBytes: 100000, totalLines: 20001 } });
+    expect(events.filter(event => event.type === SessionEventType.ToolCallResult)).toHaveLength(1);
+    expect(store.savedParts.find(part => part.sessionID === childId && part.type === "tool")?.state).toMatchObject({ output: finalOutput });
+  });
+
   it("does not invent Bash preview state for non-Bash, empty or already completed child tools", async () => {
     const item = { type: "tool" as const, id: "tool", name: "Read", input: {}, output: "some content", completed: false, failed: false };
     const observation = { type: "subagentUpdated" as const, agentId: "child", parentToolCallId: "spawn", prompt: "Read fixture", agentType: "Codex", turnId: "child-turn", status: "running" as const };

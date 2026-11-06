@@ -64,6 +64,28 @@ export interface NativeChildRelation {
 
 const childTaskEnvelopePrefix = "c2a-msg-v1:";
 const maximumEncodedChildTaskLength = 1024 * 1024;
+const nativeChildRunningOutputCharacters = 4096;
+
+type ChildToolItem = Extract<NativeSubagentItem, { type: "tool" }>;
+
+function outputLineBreaks(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index++) if (text.charCodeAt(index) === 10) count++;
+  return count;
+}
+
+function appendChildOutput(previous: Pick<ChildToolItem, "output" | "outputBytes" | "outputLines">, delta: string): Pick<ChildToolItem, "output" | "outputBytes" | "outputLines"> {
+  const last = previous.output.charCodeAt(previous.output.length - 1);
+  const first = delta.charCodeAt(0);
+  const joinedSurrogateBytes = last >= 0xd800 && last <= 0xdbff && first >= 0xdc00 && first <= 0xdfff ? 2 : 0;
+  // 输出增量此前逐次累计整段正文；Core 每次观察都会复制它，长命令会形成二次方分配。
+  // 运行态只保留已有预览所需的尾部；真实总量增量记账，官方最终结果仍完整落盘。
+  return {
+    output: Buffer.from((previous.output + delta).slice(-nativeChildRunningOutputCharacters), "utf16le").toString("utf16le"),
+    outputBytes: (previous.outputBytes ?? Buffer.byteLength(previous.output)) + Buffer.byteLength(delta) - joinedSurrogateBytes,
+    outputLines: (previous.outputLines ?? (previous.output ? outputLineBreaks(previous.output) + 1 : 0)) + outputLineBreaks(delta) + (!previous.output && delta ? 1 : 0),
+  };
+}
 
 function childTaskDisplay(text: string): string {
   // 官方子任务带传输封装；仅在展示边界剥一层，不能改执行参数或反复解码关系状态。
@@ -230,7 +252,7 @@ export class NativeChildObserver {
     } else if (message.method === "item/commandExecution/outputDelta" || message.method === "item/fileChange/outputDelta") {
       const previous = child.items.get(String(p.itemId));
       if (previous?.type !== "tool" || previous.completed || typeof p.delta !== "string") return true;
-      child.items.set(previous.id, { ...previous, output: previous.output + p.delta });
+      child.items.set(previous.id, { ...previous, ...appendChildOutput(previous, p.delta) });
     } else if (message.method === "item/agentMessage/delta") {
       const id = identifier(p.itemId); const previous = child.items.get(id);
       if (previous?.completed || typeof p.delta !== "string") return true;
@@ -247,8 +269,10 @@ export class NativeChildObserver {
         const previous = child.items.get(id);
         child.items.set(id, { type: "text", id, text: typeof item.text === "string" && (completed || !previous) ? item.text : previous?.type === "text" ? previous.text : "", completed });
       } else if (["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"].includes(String(item.type)) || (item.type === "subAgentActivity" && item.kind === "started")) {
+        const runningOutput = !completed && typeof item.aggregatedOutput === "string"
+          ? appendChildOutput({ output: "" }, item.aggregatedOutput) : { output: "" };
         child.items.set(id, { type: "tool", id, name: nativeToolName(item), input: nativeToolInput(item),
-          output: completed ? nativeToolOutput(item, this.rootSessionId) : typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "", completed,
+          ...runningOutput, output: completed ? nativeToolOutput(item, this.rootSessionId) : runningOutput.output, completed,
           failed: item.status === "failed" || item.status === "declined" || item.success === false || (typeof item.exitCode === "number" && item.exitCode !== 0) });
       } else return true;
     } else if (message.method === "turn/completed") {

@@ -1,5 +1,14 @@
 # Tool Change Chain Spec
 
+Native child command progress retains only a 4096-character output tail in the
+adapter, together with incremental byte/line totals. Core uses those totals for
+the existing bounded preview; the official final output is persisted unchanged.
+Retained preview tails own their bounded string storage, preventing short V8
+substrings from pinning complete previous outputs. The child writer compares metadata/items without serializing the entire child
+history and retains immutable items through its existing map, avoiding full
+transcript clones on every output delta. Desktop continuous and Web replayable
+consume the same progress/result events, with no execution or recovery change.
+
 Native command input projection omits the output-only `aggregatedOutput` field;
 official execution and complete result delivery are unchanged. The shared mapper
 covers parent and child tools, including completed-only observations. V4 publisher

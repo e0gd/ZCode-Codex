@@ -17,6 +17,33 @@ async function fixture() {
   return { home, paths, reader };
 }
 describe("official native child transcript observations", () => {
+  it("bounds a long-running command's output before publication and retains exact totals and final result", async () => {
+    const observer = new NativeChildObserver(async update => {
+      for (const item of update.items) if (item.type === "tool" && !item.completed) expect(item.output.length).toBeLessThanOrEqual(4096);
+    }, "session");
+    await observer.collaboration({ type: "subAgentActivity", kind: "started", id: "spawn", agentThreadId: "child" });
+    const params = { threadId: "child", turnId: "turn" };
+    await observer.notification({ method: "item/started", params: { ...params, item: { type: "commandExecution", id: "command", aggregatedOutput: "head\n" } } });
+    const delta = "中文🙂\n".repeat(1024);
+    const chunks = 256;
+    for (let i = 0; i < chunks; i++) await observer.notification({ method: "item/commandExecution/outputDelta", params: { ...params, itemId: "command", delta } });
+    const expected = "head\n" + delta.repeat(chunks);
+    expect(observer.children.get("child")?.items.get("command")).toMatchObject({
+      output: expected.slice(-4096), outputBytes: Buffer.byteLength(expected), outputLines: 2 + 1024 * chunks, completed: false,
+    });
+    await observer.notification({ method: "item/completed", params: { ...params, item: { type: "commandExecution", id: "command", aggregatedOutput: expected } } });
+    expect(observer.children.get("child")?.items.get("command")).toMatchObject({ output: expected, completed: true });
+  });
+
+  it("counts Unicode split across output deltas without overcounting surrogate pairs", async () => {
+    const observer = new NativeChildObserver(async () => {}, "session");
+    await observer.collaboration({ type: "subAgentActivity", kind: "started", id: "spawn", agentThreadId: "child" });
+    const params = { threadId: "child", turnId: "turn" };
+    await observer.notification({ method: "item/started", params: { ...params, item: { type: "commandExecution", id: "command" } } });
+    for (const delta of ["", "\ud83d", "\ude42\n", "\n", "中"]) await observer.notification({ method: "item/commandExecution/outputDelta", params: { ...params, itemId: "command", delta } });
+    expect(observer.children.get("child")?.items.get("command")).toMatchObject({ output: "🙂\n\n中", outputBytes: Buffer.byteLength("🙂\n\n中"), outputLines: 3 });
+  });
+
   it("keeps trusted spawn arguments original and decodes the task only at publication", async () => {
     const { paths, reader } = await fixture();
     const message = "c2a-msg-v1:OTErNzg95aSa5bCR";
