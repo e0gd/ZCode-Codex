@@ -49,3 +49,23 @@ details、misalignment 指令、凭据和任意对象扩展字段均不展示、
 源码验收：adapter 三文件 200 项、Core 两文件 105 项通过；根与 CLI 类型检查
 通过。Lint 零错误，根 83 个、CLI 75 个既有告警，CLI 另有 6 条既有行数诊断。
 独立只读审查核对了全部 22 个已知分类与官方生成绑定，确认白名单一致。
+
+## 本机安装验收
+
+2026-11-07 北京时间 14:14，已将下次启动入口切换到 `native-error-996525d2`，
+CLI 代码提交为 `996525d2`。CLI SHA-256 为
+`d7cb18c8d29a954ae812c4d31d2f05f9d2f995a96e51135ecc2cdf49e8479583`，
+app.asar 仍为
+`c6ebabcf771395e4bab02a04c971f9728e7543d0190408d14564c7427ad15b19`。
+
+最终目录真实 EXE + CLI + 官方 binary 通过本地合成错误验收：`other` 在桌面
+实时流、Web 快照、持久化元数据及冷恢复中均保留；原始 provider 错误未进入
+产品事实，没有将本地 HTTP 400 猜测成官方 HTTP 元数据，且仅一次模型请求。
+同一包还通过 1600 条推理通知、子任务运行中两次工具输入输出、正常完成、
+取消和冷恢复去重验收。未验证付费服务商、外部 relay 或物理浏览器界面。
+
+安装只替换新版本目录内的 CLI；原生启动器、桌面 UI、旧版本及用户数据路径
+保留。激活后再次核对元数据，原共享 CLI 的 PID 与启动时间未改变。完整退出
+托盘后再次启动才会加载新包。本机证据位于
+`%LOCALAPPDATA%/CodexGitSetup/native-error-install-996525d2/`，包括
+`runtime-report.accepted.json` 和 `activation-report.json`。
