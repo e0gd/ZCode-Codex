@@ -71,3 +71,24 @@ native stdout notification
 本次另一个 `Official Codex reported a turn error.` 通用错误只有持久化通用码。
 对应故障时间窗尚无足以归类为事件预算、内存溢出、加密校验或服务商断流的
 原生终态证据；本补丁不能宣称解决了该错误的全部来源。
+
+## 本机安装验收
+
+2026-11-07 北京时间 13:44，已将下次原生 EXE 启动入口切换到
+`event-admission-051f74af`，CLI 对应代码提交 `051f74af`；当前运行进程未重启。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| CLI | `ed34da2c561410c8825a83a2699f6ea632e3c1c4986691adcf1a5704cef68869` |
+| app.asar | `c6ebabcf771395e4bab02a04c971f9728e7543d0190408d14564c7427ad15b19` |
+
+从该最终安装目录的真实 EXE 执行隔离验收：1600 条官方推理通知后正文完整、
+仅一次模型请求；子任务在结束前可见两次真实工具输入输出，桌面和 Web 现有
+订阅均收到更新；正常完成、用户取消以及冷恢复无重复均通过。模型回复来自
+本地合成 Responses 服务，未验证付费服务商、外部 relay 或物理浏览器界面。
+
+安装只替换新目录的 CLI，app.asar、原生启动器和用户数据路径保持原有值；
+旧版本与回退元数据保留。激活后再次核对 installation.json 和实际 CLI 哈希，
+共享 CLI 的 PID 与启动时间均未改变。完整退出托盘后再次启动才加载新包。
+本机验收与激活证据位于 `%LOCALAPPDATA%/CodexGitSetup/event-admission-install-051f74af/`，
+包括 `runtime-report.accepted.json` 和 `activation-report.json`。
