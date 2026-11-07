@@ -1,5 +1,11 @@
 # Tool Change Chain Spec
 
+Native turn failures preserve known structured official error kinds through the shared
+native-turn contract. The adapter classifies only the current parent turn; Core validates
+and persists fixed messages and safe kind/source/status metadata for both desktop live
+and Web replay. Raw provider text and misalignment instructions never cross this boundary;
+terminal tool cleanup, approval policy and no-input-replay semantics remain unchanged.
+
 Native event admission filters unused reasoning/telemetry and parent output deltas
 before the existing bounded queue. Supported tool/activity/child items and all RPC
 requests remain ordered through the existing owner/thread/turn checks; a queued

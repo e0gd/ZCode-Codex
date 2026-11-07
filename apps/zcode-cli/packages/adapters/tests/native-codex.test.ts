@@ -954,6 +954,44 @@ describe("native Codex transport", () => {
         : { method, params: { threadId: "thread-1", turn: { id: "turn-1", status: "failed", error } } });
     };
 
+    const stringKinds = ["contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded", "rateLimitExceeded", "flexUnavailable", "serverOverloaded", "modelNotFound", "policyCapacityUnavailable", "cyberPolicy", "misalignmentPolicyViolation", "tooManyDenials", "internalServerError", "unauthorized", "badRequest", "threadRollbackFailed", "sandboxError", "other"];
+    it.each(terminalMethods)("retains known official string classifications via %s without provider text", async method => {
+      let next = 0;
+      const remote = server((m, emit) => {
+        if (m.method !== "turn/start") return false;
+        emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+        terminal(emit, method, { codexErrorInfo: stringKinds[next++], message: "Bearer secret-provider-key", additionalDetails: "private-response", misalignment: { steer: "private-command" } });
+        return true;
+      });
+      const { executor } = await fixture();
+      for (const kind of stringKinds) {
+        const failure = await executor.execute(input({ inputId: `known-${method}-${kind}` })).catch(error => error);
+        expect(failure).toMatchObject({ code: "NATIVE_CODEX_TURN_FAILED", nativeErrorKind: kind, nativeErrorSource: method, nativeErrorInherited: false });
+        expect(failure.message).toContain(`Codex: ${kind}`);
+        expect(JSON.stringify(failure) + String(failure)).not.toMatch(/secret-provider-key|private-response|private-command/);
+      }
+      expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(stringKinds.length);
+    });
+
+    it.each(terminalMethods)("retains HTTP connection failure and non-steerable kinds via %s", async method => {
+      const categories = [{ httpConnectionFailed: { httpStatusCode: 503, private: "private-detail" } }, { activeTurnNotSteerable: { turnKind: "compact", private: "private-detail" } }];
+      let next = 0;
+      server((m, emit) => {
+        if (m.method !== "turn/start") return false;
+        emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+        terminal(emit, method, { codexErrorInfo: categories[next++], message: "secret-provider-key" });
+        return true;
+      });
+      const { executor } = await fixture();
+      const http = await executor.execute(input({ inputId: `http-${method}` })).catch(error => error);
+      expect(http).toMatchObject({ nativeErrorKind: "httpConnectionFailed", nativeErrorSource: method, httpStatusCode: 503 });
+      expect(http.message).toContain("HTTP 503");
+      const compact = await executor.execute(input({ inputId: `compact-${method}` })).catch(error => error);
+      expect(compact).toMatchObject({ nativeErrorKind: "activeTurnNotSteerable", nativeErrorSource: method });
+      expect(compact).not.toHaveProperty("httpStatusCode");
+      expect(JSON.stringify([http, compact])).not.toMatch(/secret-provider-key|private-detail|turnKind/);
+    });
+
     it.each(variants.flatMap(variant => terminalMethods.map(method => ({ variant, method }))))("classifies $variant from $method without exposing provider details or replaying", async ({ variant, method }) => {
       const remote = server((m, emit) => {
         if (m.method !== "turn/start") return false;
@@ -964,6 +1002,7 @@ describe("native Codex transport", () => {
       const { executor } = await fixture();
       const failure = await executor.execute(input()).then(() => undefined, error => error as Error);
       expect(failure).toMatchObject({ code: "NATIVE_CODEX_RESPONSE_STREAM_FAILED", httpStatusCode: 502, message: `${safeMessage} (HTTP 502)` });
+      expect(failure).toMatchObject({ nativeErrorKind: variant, nativeErrorSource: method, nativeErrorInherited: false });
       expect(String(failure) + JSON.stringify(failure)).not.toMatch(/secret-key|private-provider-details/);
       await expect(executor.execute(input())).rejects.toThrow("will not be replayed");
       expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(1);
@@ -988,7 +1027,7 @@ describe("native Codex transport", () => {
     });
 
     it.each(terminalMethods)("keeps malformed or unknown categories generic for %s", async method => {
-      const categories: unknown[] = [undefined, null, "responseStreamDisconnected", [], { other: { httpStatusCode: 502 } }, { responseStreamDisconnected: { httpStatusCode: 502 }, other: {} }];
+      const categories: unknown[] = [undefined, null, "responseStreamDisconnected", "private-provider-kind", [], { other: { httpStatusCode: 502 } }, { responseStreamDisconnected: { httpStatusCode: 502 }, other: {} }, { badRequest: {} }, { activeTurnNotSteerable: { turnKind: "private-turn" } }];
       let nextCategory = 0;
       const remote = server((m, emit) => {
         if (m.method !== "turn/start") return false;
@@ -1002,6 +1041,8 @@ describe("native Codex transport", () => {
         expect(failure?.message).toBe(method === "error" ? "Official Codex reported a turn error." : "Official Codex turn failed. Inspect its thread before submitting another input.");
         expect(failure).not.toHaveProperty("httpStatusCode");
         expect(failure).not.toHaveProperty("code", "NATIVE_CODEX_RESPONSE_STREAM_FAILED");
+        expect(failure).not.toHaveProperty("nativeErrorKind");
+        expect(failure).toHaveProperty("nativeErrorSource", method);
         expect(String(failure) + JSON.stringify(failure)).not.toMatch(/secret-key|private-provider-details/);
       }
       expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(categories.length);
@@ -1019,6 +1060,7 @@ describe("native Codex transport", () => {
       const { executor } = await fixture();
       const failure = await executor.execute(input()).then(() => undefined, error => error as Error);
       expect(failure).toMatchObject({ code: "NATIVE_CODEX_RESPONSE_STREAM_FAILED", message: httpStatusCode === null ? safeMessage : `${safeMessage} (HTTP 502)` });
+      expect(failure).toMatchObject({ nativeErrorKind: "responseStreamDisconnected", nativeErrorSource: method, nativeErrorInherited: true });
       if (httpStatusCode === null) expect(failure).not.toHaveProperty("httpStatusCode");
       else expect(failure).toHaveProperty("httpStatusCode", 502);
       expect(String(failure) + JSON.stringify(failure)).not.toMatch(/secret|private-provider-details/);
@@ -1038,7 +1080,11 @@ describe("native Codex transport", () => {
       const { executor } = await fixture();
       for (let index = 0; index < categories.length; index++) {
         const failure = await executor.execute(input({ inputId: `non-other-${index}` })).then(() => undefined, error => error as Error);
-        expect(failure?.message).toBe(method === "error" ? "Official Codex reported a turn error." : "Official Codex turn failed. Inspect its thread before submitting another input.");
+        if (categories[index] === "badRequest") {
+          expect(failure?.message).toContain("Codex: badRequest");
+          expect(failure).toHaveProperty("nativeErrorKind", "badRequest");
+        } else expect(failure?.message).toBe(method === "error" ? "Official Codex reported a turn error." : "Official Codex turn failed. Inspect its thread before submitting another input.");
+        expect(failure).toHaveProperty("nativeErrorInherited", false);
         expect(failure).not.toHaveProperty("code", "NATIVE_CODEX_RESPONSE_STREAM_FAILED");
         expect(failure).not.toHaveProperty("httpStatusCode");
       }
@@ -1081,7 +1127,7 @@ describe("native Codex transport", () => {
       const failure = await executor.execute(input()).then(() => undefined, error => error as Error);
       if (seeded) expect(failure).toMatchObject({ code: "NATIVE_CODEX_RESPONSE_STREAM_FAILED", httpStatusCode: 502 });
       else {
-        expect(failure?.message).toBe("Official Codex reported a turn error.");
+        expect(failure).toMatchObject({ nativeErrorKind: "other", nativeErrorInherited: false });
         expect(failure).not.toHaveProperty("httpStatusCode");
       }
     });
@@ -1103,7 +1149,7 @@ describe("native Codex transport", () => {
       const request = input({ requestUserInput: vi.fn(async () => ({ "Continue?": "Yes" })) });
       if (!asyncContinuation) await executor.execute(request);
       const failure = await executor.execute(asyncContinuation ? request : input({ inputId: "second-turn" })).then(() => undefined, error => error as Error);
-      expect(failure?.message).toBe("Official Codex reported a turn error.");
+      expect(failure).toMatchObject({ nativeErrorKind: "other", nativeErrorInherited: false });
       expect(failure).not.toHaveProperty("code", "NATIVE_CODEX_RESPONSE_STREAM_FAILED");
       expect(failure).not.toHaveProperty("httpStatusCode");
       expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(2);

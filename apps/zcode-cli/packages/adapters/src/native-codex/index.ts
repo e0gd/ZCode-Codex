@@ -7,7 +7,7 @@ import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, 
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
 import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
-import { ASK_USER_QUESTION_TOOL_NAME, detectImageMediaType, normalizeImageMediaType, parseImageDataUrl } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, detectImageMediaType, normalizeImageMediaType, parseImageDataUrl, nativeCodexErrorKind, nativeCodexErrorMessage } from "@zcode/contracts";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
 import { NativeChildTranscriptReader } from "./child-transcript.js";
 import { generateNativeCodexTitle } from "./title.js";
@@ -43,27 +43,33 @@ const invalidParamsCode = -32602;
 const approvalFailureCode = -32603;
 const nativeEfforts = new Set<NativeCodexReasoningEffort>(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const nativeStreamFailureKinds = new Set(["responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"]);
+const nativeStructuredErrorKinds = new Set([...nativeStreamFailureKinds, "httpConnectionFailed", "activeTurnNotSteerable"]);
 const minimumHttpStatus = 100;
 const maximumHttpStatus = 599;
 const nativeChildObservationIntervalMs = 250;
 
-function nativeTurnError(value: unknown, fallbackMessage: string, lastRetryStreamError?: Error): Error {
+function nativeTurnError(value: unknown, fallbackMessage: string, source: "error" | "turn/completed", lastRetryStreamError?: Error): Error {
   const category = record(value).codexErrorInfo;
   // 0.166 重试耗尽时只发 other；保留本轮最后一次明确的安全分类，不能跨轮或覆盖更具体错误。
-  if (category === "other" && lastRetryStreamError) return lastRetryStreamError;
+  if (category === "other" && lastRetryStreamError) return Object.assign(lastRetryStreamError, { nativeErrorSource: source, nativeErrorInherited: true });
   const info = record(category);
   const keys = Object.keys(info);
-  const kind = keys[0];
-  const details = kind === undefined ? undefined : info[kind];
-  if (keys.length !== 1 || kind === undefined || !nativeStreamFailureKinds.has(kind) || details === null || typeof details !== "object" || Array.isArray(details)) {
-    return new Error(fallbackMessage);
-  }
+  const candidate = nativeCodexErrorKind(typeof category === "string" ? category : keys.length === 1 ? keys[0] : undefined);
+  const details = candidate === undefined ? undefined : info[candidate];
+  // 过去仅识别三种断流对象，把 contextWindowExceeded/badRequest 等有效分类抹成通用错误。
+  // 按官方绑定区分 string/object 形状后，只保留共享白名单；开放文本和扩展字段仍舍弃。
+  const kind = candidate !== undefined && (nativeStructuredErrorKinds.has(candidate)
+    ? details !== null && typeof details === "object" && !Array.isArray(details)
+      && (candidate !== "activeTurnNotSteerable" || record(details).turnKind === "compact" || record(details).turnKind === "review")
+    : typeof category === "string") ? candidate : undefined;
   // 官方结构化错误可安全分类；原始 message/additionalDetails 可能含凭据，不能直接展示或落盘。
   const status = record(details).httpStatusCode;
-  const httpStatusCode = typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
-  const message = "Official Codex could not complete the response stream. Check the API provider and network before sending again.";
+  const httpStatusCode = kind !== undefined && (nativeStreamFailureKinds.has(kind) || kind === "httpConnectionFailed") && typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
+  const message = kind === undefined ? fallbackMessage : nativeCodexErrorMessage(kind);
   return Object.assign(new Error(message + (httpStatusCode === undefined ? "" : ` (HTTP ${httpStatusCode})`)), {
-    code: "NATIVE_CODEX_RESPONSE_STREAM_FAILED",
+    code: kind !== undefined && nativeStreamFailureKinds.has(kind) ? "NATIVE_CODEX_RESPONSE_STREAM_FAILED" : "NATIVE_CODEX_TURN_FAILED",
+    ...(kind === undefined ? {} : { nativeErrorKind: kind }),
+    nativeErrorSource: source, nativeErrorInherited: false,
     ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
   });
 }
@@ -425,11 +431,11 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       } else if (message.method === "turn/completed") {
         const turn = record(p.turn);
         if (turn.status === "interrupted" || input.signal.aborted) throw abortError();
-        if (turn.status !== "completed") throw nativeTurnError(turn.error, "Official Codex turn failed. Inspect its thread before submitting another input.", lastRetryStreamError);
+        if (turn.status !== "completed") throw nativeTurnError(turn.error, "Official Codex turn failed. Inspect its thread before submitting another input.", "turn/completed", lastRetryStreamError);
         // 父轮完成不代表子轮结束；提前 close 会杀死仍在后台运行的原生 child。
         parentCompleted = true; finishIfIdle();
       } else if (message.method === "error") {
-        const error = nativeTurnError(p.error, "Official Codex reported a turn error.", p.willRetry === true ? undefined : lastRetryStreamError);
+        const error = nativeTurnError(p.error, "Official Codex reported a turn error.", "error", p.willRetry === true ? undefined : lastRetryStreamError);
         if (p.willRetry === true) {
           lastRetryStreamError = "code" in error && error.code === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" ? error : undefined;
         } else throw error;

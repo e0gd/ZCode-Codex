@@ -14,7 +14,7 @@ import type {
   ExecutionOutputPreview,
 } from "@zcode/contracts";
 import type { AgentRuntimeInternal } from "../internal.js";
-import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, nativeCodexErrorKind, nativeCodexErrorMessage } from "@zcode/contracts";
 import { linkAbortSignal } from "../../tool/executor/timeout.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -419,11 +419,26 @@ export async function executeNativeTurn(
       NATIVE_CODEX_SUBSCRIPTION_MODEL_UNAVAILABLE: "This model or reasoning level is unavailable for ChatGPT subscription. Refresh the subscription model list in Manage Models and select an available model.",
     };
     const safeCode = typeof code === "string" && Object.hasOwn(safeMessages, code) ? code : "NATIVE_CODEX_TURN_FAILED";
-    // 仅接收已分类断流错误的合法 HTTP 状态；不能把任意第三方字段带入诊断。
+    // 分类丢失后无法从被终止的官方日志补取；实时、诊断和冷恢复共用白名单及固定文案。
+    const kind = error instanceof Error && "nativeErrorKind" in error ? nativeCodexErrorKind(error.nativeErrorKind) : undefined;
+    const nativeErrorKind = code === "NATIVE_CODEX_TURN_FAILED" || safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" ? kind : undefined;
+    const source = error instanceof Error && "nativeErrorSource" in error ? error.nativeErrorSource : undefined;
+    const nativeErrorSource = code === "NATIVE_CODEX_TURN_FAILED" || safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" ? source === "error" || source === "turn/completed" ? source : undefined : undefined;
+    const inherited = error instanceof Error && "nativeErrorInherited" in error ? error.nativeErrorInherited : undefined;
+    const nativeErrorInherited = nativeErrorSource !== undefined && typeof inherited === "boolean" ? inherited : undefined;
+    const message = nativeErrorKind === undefined ? safeMessages[safeCode] ?? "Native Codex turn failed." : nativeCodexErrorMessage(nativeErrorKind);
+    // 只接收四种 HTTP 类别的合法整数状态；不能把任意第三方字段带入诊断。
     const status = error instanceof Error && "httpStatusCode" in error ? error.httpStatusCode : undefined;
     const minimumHttpStatus = 100;
     const maximumHttpStatus = 599;
-    const httpStatusCode = safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" && typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
+    const httpStatusCode = (safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" || nativeErrorKind === "httpConnectionFailed") && typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
+    const safeNativeMetadata = {
+      ...(nativeErrorKind === undefined ? {} : { nativeErrorKind }),
+      ...(nativeErrorSource === undefined ? {} : { nativeErrorSource }),
+      ...(nativeErrorInherited === undefined ? {} : { nativeErrorInherited }),
+      ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
+    };
+    const displayMessage = message + (httpStatusCode === undefined ? "" : ` (HTTP ${httpStatusCode})`);
     const candidate = error instanceof Error && "backlog" in error ? error.backlog : undefined;
     const backlogMaximumBytes = 32 * 1024 * 1024;
     const backlogMaximumCount = 1024;
@@ -444,8 +459,8 @@ export async function executeNativeTurn(
       error: {
         name: input.signal.aborted ? "AbortError" : "Error",
         code: safeCode,
-        message: safeMessages[safeCode] ?? "Native Codex turn failed; original cause is preserved for the caller.",
-        ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
+        message,
+        ...safeNativeMetadata,
         ...(backlog === undefined ? {} : { backlog }),
       },
     });
@@ -487,7 +502,7 @@ export async function executeNativeTurn(
         // 冷恢复按 error 而非 finish 识别取消；只保存固定安全文本，不持久化第三方错误。
         error: input.signal.aborted
           ? { name: "AbortError", data: { turnResult: "cancelled", message: "Native turn cancelled" } }
-          : { name: "Error", data: { code: safeCode, message: safeMessages[safeCode] ?? "Native Codex turn failed." } },
+          : { name: "Error", data: { code: safeCode, message: displayMessage, ...safeNativeMetadata } },
       },
       input.traceContext,
       modelIdentity as Model | undefined,

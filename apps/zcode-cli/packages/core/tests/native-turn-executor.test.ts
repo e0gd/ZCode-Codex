@@ -1153,6 +1153,37 @@ describe("native turn execution", () => {
   });
 
   it.each([
+    { kind: "contextWindowExceeded", source: "error", status: undefined },
+    { kind: "badRequest", source: "turn/completed", status: undefined },
+    { kind: "httpConnectionFailed", source: "error", status: 502 },
+    { kind: "other", source: "error", status: undefined },
+    { kind: "private-provider-kind", source: "private-source", status: 502 },
+  ])("persists and logs only validated official classification metadata ($kind)", async ({ kind, source, status }) => {
+    const warn = vi.fn();
+    const logger = { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn(), child: vi.fn() }; logger.child.mockReturnValue(logger);
+    const store = createRecordingMessageStore();
+    const failure = Object.assign(new Error("secret-provider-message"), { code: "NATIVE_CODEX_TURN_FAILED", nativeErrorKind: kind, nativeErrorSource: source, nativeErrorInherited: false, httpStatusCode: status, additionalDetails: "private-provider-detail" });
+    const { runtime } = fixture({ execute: async () => { throw failure; } }, { logger, sessionStore: store as unknown as SessionStorePort });
+    await expect(runtime.executeTurn("fixture")).rejects.toBeDefined();
+    const diagnostic = warn.mock.calls.find(([event]) => event === "native_codex.turn.failed")?.[1];
+    const persisted = store.savedMessages.filter(message => message.role === "assistant").at(-1);
+    if (kind === "private-provider-kind") {
+      expect(diagnostic?.error).not.toHaveProperty("nativeErrorKind");
+      expect(diagnostic?.error).not.toHaveProperty("nativeErrorSource");
+      expect(persisted?.error?.data).not.toHaveProperty("nativeErrorKind");
+    } else {
+      expect(diagnostic?.error).toMatchObject({ nativeErrorKind: kind, nativeErrorSource: source, nativeErrorInherited: false });
+      expect(persisted?.error?.data).toMatchObject({ nativeErrorKind: kind, nativeErrorSource: source, nativeErrorInherited: false });
+      expect(persisted?.error?.data?.message).toContain(`Codex: ${kind}`);
+    }
+    if (kind === "httpConnectionFailed") {
+      expect(diagnostic?.error).toHaveProperty("httpStatusCode", 502);
+      expect(persisted?.error?.data).toHaveProperty("httpStatusCode", 502);
+    } else expect(persisted?.error?.data).not.toHaveProperty("httpStatusCode");
+    expect(JSON.stringify([diagnostic, persisted?.error])).not.toMatch(/secret-provider-message|private-provider-detail|private-provider-kind|private-source/);
+  });
+
+  it.each([
     { reason: "count", pendingCount: 1024, pendingBytes: 400000, incomingBytes: 100, private: "secret-event-body" },
     { reason: "bytes", pendingCount: 15, pendingBytes: 32000000, incomingBytes: 2000000 },
     { reason: "secret-event-body", pendingCount: 1024, pendingBytes: 0, incomingBytes: 0 },

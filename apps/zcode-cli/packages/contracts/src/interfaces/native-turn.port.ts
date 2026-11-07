@@ -5,6 +5,45 @@ import type { AskUserQuestion } from "../tools/ask-user-question.js";
 import { createSessionId, type SessionId } from "./shared.js";
 import type { TraceContext } from "../tracing/tracer.js";
 
+const nativeResponseStreamErrorMessage = "Official Codex could not complete the response stream. Check the API provider and network before sending again.";
+const nativeCodexErrorMessages = {
+  contextWindowExceeded: "Official Codex exceeded the model context window. Inspect the thread before continuing.",
+  sessionBudgetExceeded: "Official Codex reached the session budget limit.",
+  usageLimitExceeded: "Official Codex reported an account usage limit.",
+  rateLimitExceeded: "Official Codex reported an API rate limit. Wait for the limit to reset before continuing.",
+  flexUnavailable: "Official Codex reported that flex capacity is unavailable.",
+  serverOverloaded: "Official Codex reported that the service is overloaded.",
+  modelNotFound: "Official Codex could not find the selected model. Check the model selection.",
+  policyCapacityUnavailable: "Official Codex reported that policy capacity is unavailable.",
+  cyberPolicy: "Official Codex stopped this turn under its cyber policy.",
+  misalignmentPolicyViolation: "Official Codex stopped this turn under its policy checks.",
+  tooManyDenials: "Official Codex stopped after repeated permission denials.",
+  internalServerError: "Official Codex reported an internal service error.",
+  unauthorized: "Official Codex reported an authentication failure. Check the selected account or API provider credentials.",
+  badRequest: "Official Codex reported an invalid request. Inspect the thread and selected model configuration.",
+  threadRollbackFailed: "Official Codex could not roll back the thread. Inspect its state before continuing.",
+  sandboxError: "Official Codex reported a sandbox error. Check the execution permissions.",
+  other: "Official Codex reported an unclassified turn error. This category does not identify the cause.",
+  httpConnectionFailed: "Official Codex could not connect to the API service. Check the selected provider and network.",
+  responseStreamConnectionFailed: nativeResponseStreamErrorMessage,
+  responseStreamDisconnected: nativeResponseStreamErrorMessage,
+  responseTooManyFailedAttempts: nativeResponseStreamErrorMessage,
+  activeTurnNotSteerable: "Official Codex cannot accept guidance during this turn. Wait for its current operation to finish.",
+} as const;
+
+export type NativeCodexErrorKind = keyof typeof nativeCodexErrorMessages;
+
+/** 官方错误分类可扩展为任意文本；边界只能保留显式白名单，不能信任其 TS 类型。 */
+export function nativeCodexErrorKind(value: unknown): NativeCodexErrorKind | undefined {
+  return typeof value === "string" && Object.hasOwn(nativeCodexErrorMessages, value) ? value as NativeCodexErrorKind : undefined;
+}
+
+/** Adapter、持久化及实时客户端共用固定文案；未知原始错误永远不能用作模板参数。 */
+export function nativeCodexErrorMessage(kind: NativeCodexErrorKind): string {
+  const message = nativeCodexErrorMessages[kind];
+  return message === nativeResponseStreamErrorMessage ? message : `${message} (Codex: ${kind})`;
+}
+
 export function nativeCodexChildSessionId(sessionId: string, agentId: string): SessionId {
   return createSessionId(`codex_${sessionId}_${agentId}`);
 }

@@ -1,5 +1,12 @@
 # Native Codex adapter
 
+Official turn errors retain only a shared-contract-allowlisted `nativeErrorKind`,
+fixed `nativeErrorSource` (`error` / `turn/completed`), retry-inheritance boolean
+and valid HTTP status. Known protocol string variants and the four HTTP object
+variants use fixed display messages; extensible unknown values, raw messages,
+additional details and misalignment data never enter diagnostics or persistence.
+Core revalidates the metadata and owns the single desktop/Web terminal fact.
+
 Running child command observations keep a bounded 4096-character output tail and
 incremental total bytes/lines. Final official tool output is unchanged. Published
 items are immutable observations; Core may retain their references until a later
