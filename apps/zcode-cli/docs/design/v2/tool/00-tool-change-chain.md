@@ -8,6 +8,9 @@ and byte limits remain unchanged and accepted-fact overflow still closes the nat
 connection without replay. Core retains the safe specific backlog error and bounded
 numeric diagnostics. Desktop continuous and Web replayable keep the same facts and
 error persistence path; there is no tool schema or approval-policy change.
+Non-parent unused item notifications retain only their thread/turn/item identities
+so existing trusted children can begin rollout observation even when turn/started
+preceded their spawn. Reasoning/encrypted bodies never enter the queue or UI.
 
 Native child command progress retains only a 4096-character output tail in the
 adapter, together with incremental byte/line totals. Core uses those totals for

@@ -258,6 +258,12 @@ remain ordered. Do not filter using the current child map at admission: its trus
 spawn relation may still be waiting earlier in that same queue. Ownership and stale
 turn checks remain in the existing serialized handler.
 
+A child's turn/started may precede its trusted spawn, and official exec children may
+omit tool items. Unconsumed non-parent item lifecycle notifications therefore retain
+only threadId, turnId, item id/type, with their bodies removed, so the existing
+observer can establish the child turn and begin its trusted rollout read. These
+identity facts cannot create a child or expose reasoning/encrypted content.
+
 Every server request (a message with an RPC id) retains admission and the existing
 approval/question/unsupported-request checks. Filtering cannot grant permissions,
 discard a request needing a response or silently drop an accepted execution fact.

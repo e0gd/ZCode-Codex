@@ -6,7 +6,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, NativeCodexReasoningEffort, NativeTurnApproval, NativeTurnEvent, NativeTurnExecutor } from "@zcode/contracts";
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
-import { CodexConnection, NativeChildObserver, NativeNotificationBudget, consumesNativeNotification, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
+import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
 import { ASK_USER_QUESTION_TOOL_NAME, detectImageMediaType, normalizeImageMediaType, parseImageDataUrl } from "@zcode/contracts";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
 import { NativeChildTranscriptReader } from "./child-transcript.js";
@@ -444,8 +444,10 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     const admitNotification = (message: RpcMessage) => {
       // reasoning/telemetry 等此前先计费再忽略；不足 0.4 MiB 的摘要突发也会误撞 1024 条限额。
       // 在同一队列前按消费形状过滤；保留所有 RPC、child/工具事实及原有溢出保护。
-      if (finished || !consumesNativeNotification(message, threadId)) return;
-      const entry = notificationBudget.reserve(message, fail);
+      if (finished) return;
+      const delivery = nativeNotificationForDelivery(message, threadId);
+      if (!delivery) return;
+      const entry = notificationBudget.reserve(delivery, fail);
       if (!entry) return;
       if (starting) buffered.push(entry); else enqueue(entry);
     };

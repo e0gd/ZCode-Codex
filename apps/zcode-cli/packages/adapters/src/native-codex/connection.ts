@@ -36,6 +36,18 @@ export function consumesNativeNotification(message: RpcMessage, parentThreadId: 
     || (nativeToolTypes.has(String(item.type)) && (item.type !== "subAgentActivity" || item.kind === "started"));
 }
 
+export function nativeNotificationForDelivery(message: RpcMessage, parentThreadId: string): RpcMessage | undefined {
+  if (consumesNativeNotification(message, parentThreadId)) return message;
+  const p = message.params;
+  if ((message.method === "item/started" || message.method === "item/completed")
+    && typeof p.threadId === "string" && p.threadId !== parentThreadId && typeof p.turnId === "string") {
+    // 新版 exec child 可能没有可用工具通知，且 turn/started 先于 spawn 关系。
+    // 保留后续条目的轮次身份才能开始只读 rollout 观察；推理正文仍不能进入队列。
+    const item = record(p.item);
+    return { method: message.method, params: { threadId: p.threadId, turnId: p.turnId, item: { id: item.id, type: item.type } } };
+  }
+}
+
 /** 只保留结构化拒绝码；服务端错误正文可能含 provider 凭据或完整用户内容。 */
 export class NativeCodexRpcError extends Error {
   constructor(readonly method: string, readonly rpcCode: number) {

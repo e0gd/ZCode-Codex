@@ -46,6 +46,9 @@ output deltas before queue reservation. All server RPC requests and supported
 parent/child facts retain the existing delivery path and ownership checks. Child
 membership is not decided before queued spawn facts can establish it. Overflow
 diagnostics contain only a count/byte reason and numeric sizes, never payload data.
+Unconsumed non-parent item lifecycle notifications keep only thread/turn/item
+identity, since that may be the first available child turn signal after its spawn.
+Their reasoning/encrypted bodies are removed; they cannot establish child membership.
 
 `resolveResources` returns one turn's Host-owned resource preferences and trusted
 effective ZCode MCP/skill snapshot. The adapter reads only an explicitly selected

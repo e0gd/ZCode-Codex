@@ -10,7 +10,7 @@ import { createRootTraceContext } from "@zcode/contracts";
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mock.spawn }));
 import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary } from "../src/native-codex/index.js";
-import { CodexConnection, NativeChildObserver, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
+import { CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
 const roots: string[] = [];
@@ -95,6 +95,20 @@ describe("native command input memory", () => {
 });
 
 describe("native notification backlog", () => {
+  it("keeps only a child's turn identity from unused item bodies when turn/started preceded its spawn", async () => {
+    const observer = new NativeChildObserver(async () => {}, "parent");
+    await observer.notification({ method: "turn/started", params: { threadId: "child", turn: { id: "child-turn" } } });
+    await observer.collaboration({ type: "subAgentActivity", kind: "started", id: "spawn", agentThreadId: "child" });
+    const delivery = nativeNotificationForDelivery({ method: "item/started", params: {
+      threadId: "child", turnId: "child-turn", item: { id: "reason", type: "reasoning", text: "private-reasoning", encryptedContent: "private-cipher" },
+    } }, "parent");
+    expect(delivery).toEqual({ method: "item/started", params: { threadId: "child", turnId: "child-turn", item: { id: "reason", type: "reasoning" } } });
+    await observer.notification(delivery!);
+    expect(observer.children.get("child")).toMatchObject({ turnId: "child-turn", status: "running" });
+    expect(observer.children.get("child")?.items.size).toBe(0);
+    expect(JSON.stringify(delivery)).not.toContain("private-");
+  });
+
   it("stops parsing the current stdout chunk when the consumer closes the connection", () => {
     const remote = server();
     let connection!: CodexConnection;
