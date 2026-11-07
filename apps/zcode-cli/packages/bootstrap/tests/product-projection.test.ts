@@ -4013,6 +4013,54 @@ describe("ProductProjection 黄金测试（L1）", () => {
   });
 });
 
+describe("V4 native waiting observations", () => {
+  const nativeTurn = () => {
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200_000 });
+    log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "fixture", messageId: "native-user" }, { turnId: "native-turn" });
+    return { log, projection: runAll(log.events).projection };
+  };
+
+  it("keeps waiting/retry without text and with identical continuous/replayable snapshots", () => {
+    const { log, projection } = nativeTurn();
+    for (const status of ["waiting", "retrying"] as const) {
+      const event = log.push(SessionEventType.NativeExecutionStatus, { status }, { turnId: "native-turn" });
+      const before = projection.getSnapshot();
+      const deltas = projection.applyEvent(event);
+      expect(projection.getSnapshot().control.nativeExecutionStatus).toEqual({ status, at: event.timestamp.getTime() });
+      expect(projection.getSnapshot().control.apiRetry).toBeNull();
+      expect(projection.getSnapshot().rows.window.some(row => row.kind === "assistantText")).toBe(false);
+      for (const profile of [DELIVERY_PROFILES.continuous, DELIVERY_PROFILES.replayable]) {
+        const applied = applyConversationDeltas(before, filterConversationDeltasForProfile(deltas, profile));
+        expect(applied.control.nativeExecutionStatus).toEqual(projection.getSnapshot().control.nativeExecutionStatus);
+      }
+      expect(conversationSnapshotSchema.parse(projection.getSnapshot()).control.nativeExecutionStatus).toEqual(projection.getSnapshot().control.nativeExecutionStatus);
+    }
+    expect(runAll(log.events).projection.getSnapshot()).toEqual(projection.getSnapshot());
+    expect(projection.applyEvent(log.push(SessionEventType.NativeExecutionStatus, { status: "retrying" }, { turnId: "stale-turn" }))).toEqual([]);
+    expect(projection.applyEvent(log.push(SessionEventType.NativeExecutionStatus, { status: "private-status" }, { turnId: "native-turn" }))).toEqual([]);
+    for (const turnId of [undefined, "stale-turn"]) {
+      projection.applyEvent(log.push(SessionEventType.ToolCallProgress, { toolCallId: "unknown", toolName: "Bash" }, { turnId }));
+      expect(projection.getSnapshot().control.nativeExecutionStatus?.status).toBe("retrying");
+    }
+  });
+
+  it.each([
+    [SessionEventType.ModelStreaming, { kind: "text_delta", delta: "visible", done: false }],
+    [SessionEventType.ToolCallStarted, { toolCallId: "native-tool", toolName: "Bash", startedAt: new Date() }],
+    [SessionEventType.CompactStarted, { operationId: "native-compact", trigger: "auto", phase: "mid_turn", display: "separator", status: "started" }],
+    [SessionEventType.TurnComplete, { resultType: "success", response: "", toolCallCount: 0, tokenCount: 0, duration: 10 }],
+    [SessionEventType.TurnError, { error: { type: "unknown", message: "safe", retryable: false } }],
+    [SessionEventType.SessionResumed, {}],
+    [SessionEventType.TurnStarted, { turnNumber: 2, input: "new", messageId: "native-user-2" }],
+  ] as const)("clears native waiting on %s", (type, payload) => {
+    const { log, projection } = nativeTurn();
+    projection.applyEvent(log.push(SessionEventType.NativeExecutionStatus, { status: "retrying" }, { turnId: "native-turn" }));
+    projection.applyEvent(log.push(type, payload, { turnId: type === SessionEventType.TurnStarted ? "next-turn" : "native-turn" }));
+    expect(projection.getSnapshot().control.nativeExecutionStatus).toBeNull();
+  });
+});
+
 describe("V4 API 重试状态投影", () => {
   function runningProjection(): { log: EventLog; projection: ProductProjection } {
     const log = new EventLog();

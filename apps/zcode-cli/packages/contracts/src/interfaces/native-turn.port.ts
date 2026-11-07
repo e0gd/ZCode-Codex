@@ -44,6 +44,22 @@ export function nativeCodexErrorMessage(kind: NativeCodexErrorKind): string {
   return message === nativeResponseStreamErrorMessage ? message : `${message} (Codex: ${kind})`;
 }
 
+const nativeCodexProviderErrorMessages = {
+  encrypted_context_invalid: "The API provider rejected the encrypted continuation context. Inspect the original Codex thread before continuing.",
+} as const;
+
+export type NativeCodexProviderErrorCode = keyof typeof nativeCodexProviderErrorMessages;
+
+/** 只接受完整结构中提取的精确白名单代码；原始供应商文本不能进入诊断元数据。 */
+export function nativeCodexProviderErrorCode(value: unknown): NativeCodexProviderErrorCode | undefined {
+  return typeof value === "string" && Object.hasOwn(nativeCodexProviderErrorMessages, value) ? value as NativeCodexProviderErrorCode : undefined;
+}
+
+/** 实时、持久化和回放复用同一固定文案，不插入原始错误正文或上下文。 */
+export function nativeCodexProviderErrorMessage(code: NativeCodexProviderErrorCode): string {
+  return `${nativeCodexProviderErrorMessages[code]} (Provider: ${code})`;
+}
+
 export function nativeCodexChildSessionId(sessionId: string, agentId: string): SessionId {
   return createSessionId(`codex_${sessionId}_${agentId}`);
 }
@@ -88,6 +104,7 @@ export type NativeCodexModelResolver = (selection: ModelSelection) => NativeCode
 /** Native execution owns model/tool work; Core retains admission and persisted UI events. */
 export type NativeTurnEvent =
   | NativeSubagentUpdate
+  | { type: "executionStatus"; status: "waiting" | "retrying" }
   | { type: "textStarted"; itemId: string }
   | { type: "textDelta"; itemId: string; delta: string }
   | { type: "textCompleted"; itemId: string }

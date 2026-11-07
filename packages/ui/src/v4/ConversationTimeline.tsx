@@ -26,6 +26,7 @@ import type {
   CommandAck,
   ConversationRow,
   ConversationRowTarget,
+  ConversationSnapshot,
   QueueItem,
   SessionPhase,
 } from "@zcode/shared/zcode-protocol-v4";
@@ -278,6 +279,7 @@ export interface ConversationTimelineProps {
   pendingGuides?: readonly QueueItem[];
   /** runtime memory 状态，只交给当前 live turn，不进入历史虚拟列表。 */
   apiRetry?: ApiRetryState | null;
+  nativeExecutionStatus?: ConversationSnapshot["control"]["nativeExecutionStatus"];
   /** 投影全序行数（rows.totalCount；窗口截断后大于 rows.length，仅用于滚动条估计/诊断）。 */
   totalCount: number;
   /**
@@ -386,6 +388,7 @@ function ConversationTimelineImpl({
   compactForRemoteControl = false,
   pendingGuides = EMPTY_PENDING_GUIDES,
   apiRetry = null,
+  nativeExecutionStatus = null,
   totalCount,
   sessionKey,
   scrollMemoryKey = null,
@@ -2194,6 +2197,7 @@ function ConversationTimelineImpl({
                         unit={unit}
                         nowMs={unit.isRunning ? liveNowMs : undefined}
                         apiRetry={null}
+                        nativeExecutionStatus={null}
                         context={rowContext}
                         onFork={onFork}
                         onRetry={onRetry}
@@ -2228,6 +2232,7 @@ function ConversationTimelineImpl({
                     unit={liveUnit}
                     nowMs={liveUnit.isRunning ? liveNowMs : undefined}
                     apiRetry={apiRetry}
+                    nativeExecutionStatus={liveUnit.isRunning ? nativeExecutionStatus : null}
                     context={rowContext}
                     onFork={onFork}
                     onRetry={onRetry}

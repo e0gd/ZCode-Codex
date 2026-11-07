@@ -1,5 +1,14 @@
 # Tool Change Chain Spec
 
+Native dispatch/retry observations -> typed native port -> Core persisted
+NativeExecutionStatus -> ProductProjection's optional nativeExecutionStatus ->
+existing desktop/Web loading slot. Genuine tool/text/compact progress and turn
+boundaries clear it; official retry counts/backoffs and reasoning are never invented.
+Exact bounded encrypted_context_invalid JSON errors retain only an allowlisted code
+and fixed message, before generic retry-error inheritance. No tool schema, execution,
+approval, provider, retry policy, lock or task replay changes. Acceptance is defined
+in the native executor spec's 2026-11-07 visibility and diagnostic sections.
+
 Native turn failures preserve known structured official error kinds through the shared
 native-turn contract. The adapter classifies only the current parent turn; Core validates
 and persists fixed messages and safe kind/source/status metadata for both desktop live

@@ -92,3 +92,22 @@ To try it with automatic delegation off, explicitly ask Codex to spawn two agent
 ## Upstream maintenance
 
 `origin` is the fork, and `upstream` is `https://github.com/zai-org/ZCode.git`. Keep the fork's `main` aligned with upstream and develop the integration on `native-codex`. Merge upstream updates into the feature branch only after reviewing compatibility and rerunning the required checks.
+
+## 2026-11-07: native waiting and exact context rejection
+
+Codex turns now expose explicit waiting-for-output and official-retry observations
+through the existing desktop/Web projection. The shared loading slot displays these
+states without inventing retry counts, tool activity or assistant text. Real progress
+and turn boundaries clear them. The official hosted Web frontend needs its own update
+to render the additive state; updating the desktop alone cannot update that site.
+
+An exact bounded JSON `encrypted_context_invalid` / `invalid_request_error` rejection
+now retains its safe provider code and a fixed diagnostic, including when the official
+category is `other`. This identifies rejection of encrypted continuation context; it
+does not repair that context, change provider, fork a thread or replay a task. Separate
+HTTP failures can still delay the first output and are not resolved by a display fix.
+
+Regression evidence: native adapter transport and cancellation, Core persistence,
+desktop continuous/Web replay projection parity, and Chromium rendering at mobile and
+desktop widths in both languages/themes. Required type/lint/architecture checks and
+isolated packaged-runtime acceptance are recorded with the local installation report.

@@ -142,6 +142,11 @@ export const sessionControlSchema = z.object({
   activeWorks: z.array(activeWorkSummarySchema),
   lastError: sessionErrorInfoSchema.nullable(),
   apiRetry: apiRetryStateSchema.nullable(),
+  // additive：旧客户端忽略原生状态；执行所有权仍在官方 Codex，前端只读投影。
+  nativeExecutionStatus: z.object({
+    status: z.enum(["waiting", "retrying"]),
+    at: timestampSchema,
+  }).nullable().optional(),
 });
 export type SessionControl = z.infer<typeof sessionControlSchema>;
 

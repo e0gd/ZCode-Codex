@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeTurnApproval, NativeTurnEvent } from "@zcode/contracts";
-import { createRootTraceContext } from "@zcode/contracts";
+import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mock.spawn }));
@@ -67,6 +67,48 @@ function input(overrides: Partial<Parameters<NativeCodexExecutor["execute"]>[0]>
     requestUserInput: vi.fn(async () => ({} as Record<string, string>)), ...overrides };
 }
 const activeParams = { threadId: "thread-1", turnId: "turn-1" };
+const waitingEvent: NativeTurnEvent = { type: "executionStatus", status: "waiting" };
+
+describe("native waiting visibility", () => {
+  it("does not dispatch input cancelled while the waiting observation is being persisted", async () => {
+    const remote = server();
+    const { executor } = await fixture();
+    const observed = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const running = executor.execute(input({ signal: controller.signal, onEvent: async event => {
+      if (event.type === "executionStatus") { observed.resolve(); await released.promise; }
+    } }));
+    const rejected = expect(running).rejects.toMatchObject({ name: "AbortError" });
+    await observed.promise;
+    controller.abort(); released.resolve();
+    await rejected;
+    expect(remote.calls.some(message => message.method === "turn/start")).toBe(false);
+  });
+
+  it("reports waiting then an official retry before any text, without replaying or fake attempt counts", async () => {
+    let deliver!: (message: Message) => void;
+    const remote = server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      deliver = emit;
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      emit({ method: "error", params: { ...activeParams, willRetry: true, error: { codexErrorInfo: { responseStreamDisconnected: {} }, message: "private-error" } } });
+      return true;
+    });
+    const { executor } = await fixture();
+    const args = input();
+    const turn = executor.execute(args);
+    await vi.waitFor(() => expect(args.onEvent).toHaveBeenCalledWith({ type: "executionStatus", status: "retrying" }));
+    expect(args.onEvent.mock.calls.map(([event]) => event)).toEqual([{ type: "executionStatus", status: "waiting" }, { type: "executionStatus", status: "retrying" }]);
+    deliver({ method: "error", params: { ...activeParams, threadId: "foreign", willRetry: true, error: {} } });
+    deliver({ method: "item/completed", params: { ...activeParams, item: { type: "agentMessage", id: "answer", text: "done" } } });
+    deliver({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+    await expect(turn).resolves.toMatchObject({ text: "done" });
+    expect(args.onEvent.mock.calls.filter(([event]) => event.type === "executionStatus")).toHaveLength(2);
+    expect(JSON.stringify(args.onEvent.mock.calls)).not.toContain("private-error");
+    expect(remote.calls.filter(message => message.method === "turn/start")).toHaveLength(1);
+  });
+});
 
 describe("native command input memory", () => {
   it("keeps large command output out of projected input without changing the official item or result", () => {
@@ -167,7 +209,7 @@ describe("native notification backlog", () => {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
     const { executor } = await fixture();
-    const running = executor.execute(input({ onEvent: async () => { flood(); await blocked; } }));
+    const running = executor.execute(input({ onEvent: async event => { if (event.type === "textStarted") { flood(); await blocked; } } }));
     await expect(running).rejects.toMatchObject({ code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT" });
     release();
     expect(remote.children[0]!.kill).toHaveBeenCalled();
@@ -207,7 +249,8 @@ describe("native notification backlog", () => {
       events.push(event);
       if (blocked && event.type === "textStarted") { finish(); await gate; }
     } }))).resolves.toMatchObject({ text: "visible" });
-    expect(events.map(event => event.type)).toEqual(["textStarted", "textDelta", "textCompleted"]);
+    expect(events.map(event => event.type)).toEqual(["executionStatus", "textStarted", "textDelta", "textCompleted"]);
+    expect(events[0]).toEqual(waitingEvent);
     expect(JSON.stringify(events)).not.toContain("private-reasoning");
     expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
   });
@@ -634,7 +677,7 @@ describe("native question buttons", () => {
     answer.resolve({ "Where to host?": "Existing site", "Server address?": "my.example.test" });
     await pending;
     expect(rpc.calls.find(call => call.id === "question-rpc")?.result).toEqual({ answers: { hosting: { answers: ["Existing site"] }, address: { answers: ["my.example.test"] } } });
-    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event.type)).toEqual(["toolStarted", "toolCompleted"]);
+    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event.type)).toEqual(["executionStatus", "toolStarted", "toolCompleted"]);
   });
 
   it("renders completed async message questions once and continues on the same thread after a completed turn", async () => {
@@ -954,6 +997,125 @@ describe("native Codex transport", () => {
         : { method, params: { threadId: "thread-1", turn: { id: "turn-1", status: "failed", error } } });
     };
 
+    describe("exact encrypted-context diagnostics", () => {
+      const providerCode = "encrypted_context_invalid";
+      const safeProviderMessage = "The API provider rejected the encrypted continuation context. Inspect the original Codex thread before continuing. (Provider: encrypted_context_invalid)";
+      const providerBody = (extra: Record<string, unknown> = {}) => JSON.stringify({ error: {
+        code: providerCode, type: "invalid_request_error", message: "Bearer private-provider-key", param: "private-item", ...extra,
+      } });
+
+      it("validates only the exact shared provider code and uses a fixed display message", () => {
+        expect(nativeCodexProviderErrorCode(providerCode)).toBe(providerCode);
+        expect(nativeCodexProviderErrorMessage(providerCode)).toBe(safeProviderMessage);
+        for (const value of [undefined, null, {}, [providerCode], "other", "invalid_encrypted_content", `${providerCode} `, `prefix-${providerCode}`]) {
+          expect(nativeCodexProviderErrorCode(value)).toBeUndefined();
+        }
+      });
+
+      it.each(terminalMethods.flatMap(method => ["other", "badRequest"].flatMap(kind => [false, true].map(retry => ({ method, kind, retry })))))
+      ("retains an exact provider code before stream inheritance via $method ($kind, retry: $retry)", async ({ method, kind, retry }) => {
+        const remote = server((m, emit) => {
+          if (m.method !== "turn/start") return false;
+          emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+          if (retry) emit({ method: "error", params: { ...activeParams, willRetry: true,
+            error: { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } } } });
+          terminal(emit, method, { codexErrorInfo: kind, message: providerBody(), additionalDetails: "private-provider-details" });
+          return true;
+        });
+        const { executor } = await fixture();
+        const failure = await executor.execute(input()).catch(error => error);
+        expect(failure).toMatchObject({ code: "NATIVE_CODEX_TURN_FAILED", nativeErrorKind: kind, nativeErrorSource: method,
+          nativeErrorInherited: false, nativeProviderErrorCode: providerCode, message: safeProviderMessage });
+        expect(failure).not.toHaveProperty("httpStatusCode");
+        expect(JSON.stringify(failure) + String(failure)).not.toMatch(/private-provider-key|private-item|private-provider-details/);
+        expect(mock.spawn).toHaveBeenCalledTimes(1);
+        await expect(executor.execute(input())).rejects.toThrow("will not be replayed");
+        expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(1);
+      });
+
+      it("accepts the complete JSON body at the UTF-8 byte boundary and rejects larger bodies", async () => {
+        const empty = providerBody({ message: "" });
+        const atLimit = providerBody({ message: "x".repeat(8192 - Buffer.byteLength(empty, "utf8")) });
+        expect(Buffer.byteLength(atLimit, "utf8")).toBe(8192);
+        const bodies = [atLimit, atLimit + " ", providerBody({ message: "中".repeat(3000) })];
+        expect(bodies[2]!.length).toBeLessThan(8192);
+        expect(Buffer.byteLength(bodies[2]!, "utf8")).toBeGreaterThan(8192);
+        let next = 0;
+        server((m, emit) => {
+          if (m.method !== "turn/start") return false;
+          emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+          terminal(emit, "error", { codexErrorInfo: "other", message: bodies[next++] });
+          return true;
+        });
+        const { executor } = await fixture();
+        for (let index = 0; index < bodies.length; index++) {
+          const failure = await executor.execute(input({ inputId: `provider-size-${index}` })).catch(error => error);
+          if (index === 0) expect(failure).toMatchObject({ nativeProviderErrorCode: providerCode, message: safeProviderMessage });
+          else expect(failure).not.toHaveProperty("nativeProviderErrorCode");
+        }
+      });
+
+      it.each(terminalMethods)("rejects prose, malformed bodies, unknown codes and nonmatching envelopes via %s", async method => {
+        const valid = providerBody();
+        const bodies: unknown[] = [undefined, null, { error: { code: providerCode, type: "invalid_request_error" } },
+          `provider error: ${valid}`, `${valid} trailing`, valid.slice(0, -1), JSON.stringify(valid), `[${valid}]`,
+          JSON.stringify({ code: providerCode, type: "invalid_request_error" }), JSON.stringify({ error: [JSON.parse(valid).error] }),
+          providerBody({ code: "invalid_encrypted_content" }), providerBody({ code: `${providerCode} ` }), providerBody({ code: [providerCode] }),
+          providerBody({ type: "invalid_request_error " }), providerBody({ type: undefined }), providerBody({ code: undefined }),
+          JSON.stringify({ error: null }), "null"];
+        let next = 0;
+        server((m, emit) => {
+          if (m.method !== "turn/start") return false;
+          emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+          terminal(emit, method, { codexErrorInfo: "other", message: bodies[next++], additionalDetails: valid });
+          return true;
+        });
+        const { executor } = await fixture();
+        for (let index = 0; index < bodies.length; index++) {
+          const failure = await executor.execute(input({ inputId: `invalid-provider-${method}-${index}` })).catch(error => error);
+          expect(failure).toMatchObject({ nativeErrorKind: "other", nativeErrorInherited: false });
+          expect(failure).not.toHaveProperty("nativeProviderErrorCode");
+          expect(failure.message).not.toBe(safeProviderMessage);
+          expect(JSON.stringify(failure) + String(failure)).not.toMatch(/private-provider-key|private-item/);
+        }
+      });
+
+      it("does not use provider JSON to replace a different or malformed official category", async () => {
+        const kinds: unknown[] = [undefined, null, {}, { other: {} }, "unknown", "contextWindowExceeded", { responseStreamDisconnected: { httpStatusCode: 502 } }];
+        let next = 0;
+        server((m, emit) => {
+          if (m.method !== "turn/start") return false;
+          emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+          terminal(emit, "error", { codexErrorInfo: kinds[next++], message: providerBody() });
+          return true;
+        });
+        const { executor } = await fixture();
+        for (let index = 0; index < kinds.length; index++) {
+          const failure = await executor.execute(input({ inputId: `provider-category-${index}` })).catch(error => error);
+          expect(failure).not.toHaveProperty("nativeProviderErrorCode");
+        }
+      });
+
+      it("does not carry provider details to a later turn and keeps an official retry nonterminal", async () => {
+        let turn = 0;
+        const remote = server((m, emit) => {
+          if (m.method !== "turn/start") return false;
+          emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+          if (++turn === 1) {
+            emit({ method: "error", params: { ...activeParams, willRetry: true, error: { codexErrorInfo: "other", message: providerBody() } } });
+            emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+          } else terminal(emit, "error", { codexErrorInfo: "other" });
+          return true;
+        });
+        const { executor } = await fixture();
+        await expect(executor.execute(input())).resolves.toMatchObject({ threadId: "thread-1" });
+        const failure = await executor.execute(input({ inputId: "next-provider-turn" })).catch(error => error);
+        expect(failure).toMatchObject({ nativeErrorKind: "other", nativeErrorInherited: false });
+        expect(failure).not.toHaveProperty("nativeProviderErrorCode");
+        expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(2);
+      });
+    });
+
     const stringKinds = ["contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded", "rateLimitExceeded", "flexUnavailable", "serverOverloaded", "modelNotFound", "policyCapacityUnavailable", "cyberPolicy", "misalignmentPolicyViolation", "tooManyDenials", "internalServerError", "unauthorized", "badRequest", "threadRollbackFailed", "sandboxError", "other"];
     it.each(terminalMethods)("retains known official string classifications via %s without provider text", async method => {
       let next = 0;
@@ -1198,6 +1360,7 @@ describe("native Codex transport", () => {
     const { executor } = await fixture(); const request = input();
     expect(await executor.execute(request)).toEqual({ text: "", threadId: "thread-1", turnId: "turn-1", toolCallCount: 0 });
     expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([
+      waitingEvent,
       ...["contextCompactionStarted", "contextCompactionStarted", "contextCompactionCompleted", "contextCompactionCompleted", "contextCompactionStarted"].map(type => ({ type, ...activeParams, itemId: "compact-1" })),
       { type: "contextCompactionCompleted", ...activeParams, itemId: "completed-only" },
     ]);
@@ -1215,7 +1378,7 @@ describe("native Codex transport", () => {
     });
     const { executor } = await fixture(); const request = input();
     await expect(executor.execute(request)).rejects.toBeDefined();
-    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([{ type: "contextCompactionStarted", ...activeParams, itemId: "pending" }]);
+    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([waitingEvent, { type: "contextCompactionStarted", ...activeParams, itemId: "pending" }]);
   });
   it.each([false, true])("preserves item boundaries across tools (same item: %s)", async sameItem => {
     server((m, emit) => {
@@ -1246,7 +1409,7 @@ describe("native Codex transport", () => {
     expect(await executor.execute(request)).toEqual({ text: "beforeafter", threadId: "thread-1", turnId: "turn-1", toolCallCount: 2 });
     const itemId = sameItem ? "before" : "after";
     const events = vi.mocked(request.onEvent).mock.calls.map(([event]) => event);
-    expect(events.map(event => event.type)).toEqual(["textStarted", "textDelta", ...(!sameItem ? ["textCompleted"] : []), "toolStarted", "toolCompleted", "toolStarted", "toolCompleted", ...(!sameItem ? ["textStarted"] : []), "textDelta", "textCompleted"]);
+    expect(events.map(event => event.type)).toEqual(["executionStatus", "textStarted", "textDelta", ...(!sameItem ? ["textCompleted"] : []), "toolStarted", "toolCompleted", "toolStarted", "toolCompleted", ...(!sameItem ? ["textStarted"] : []), "textDelta", "textCompleted"]);
     expect(events.filter(event => event.type === "textDelta")).toEqual([{ type: "textDelta", itemId: "before", delta: "before" }, { type: "textDelta", itemId, delta: "after" }]);
   });
 
@@ -1259,7 +1422,7 @@ describe("native Codex transport", () => {
     });
     const { executor } = await fixture(); const request = input();
     await expect(executor.execute(request)).rejects.toMatchObject({ code: "NATIVE_CODEX_FINAL_TEXT_MISMATCH" });
-    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([{ type: "textStarted", itemId: "msg" }, { type: "textDelta", itemId: "msg", delta: "done" }, { type: "textCompleted", itemId: "msg" }]);
+    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([waitingEvent, { type: "textStarted", itemId: "msg" }, { type: "textDelta", itemId: "msg", delta: "done" }, { type: "textCompleted", itemId: "msg" }]);
   });
 
   it("retains identified partial text on provider failure", async () => {
@@ -1272,7 +1435,7 @@ describe("native Codex transport", () => {
     });
     const { executor } = await fixture(); const request = input();
     await expect(executor.execute(request)).rejects.toThrow("turn error");
-    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([{ type: "textStarted", itemId: "partial" }, { type: "textDelta", itemId: "partial", delta: "shown" }]);
+    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event)).toEqual([waitingEvent, { type: "textStarted", itemId: "partial" }, { type: "textDelta", itemId: "partial", delta: "shown" }]);
   });
 
   it("routes each admitted selection and scoped key through startup, thread resume and turn RPC", async () => {
@@ -1372,7 +1535,7 @@ describe("native Codex transport", () => {
     let active = 0; let max = 0; const events: NativeTurnEvent[] = [];
     const first = input({ onEvent: async event => { active++; max = Math.max(max, active); await new Promise(resolve => setTimeout(resolve, 5)); events.push(event); active--; } });
     expect(await executor.execute(first)).toEqual({ text: "你好", threadId: "thread-1", turnId: "turn-1", toolCallCount: 0 });
-    expect(max).toBe(1); expect(events).toEqual([{ type: "textStarted", itemId: "msg" }, { type: "textDelta", itemId: "msg", delta: "你" }, { type: "textDelta", itemId: "msg", delta: "好" }, { type: "textCompleted", itemId: "msg" }]);
+    expect(max).toBe(1); expect(events).toEqual([waitingEvent, { type: "textStarted", itemId: "msg" }, { type: "textDelta", itemId: "msg", delta: "你" }, { type: "textDelta", itemId: "msg", delta: "好" }, { type: "textCompleted", itemId: "msg" }]);
     await new NativeCodexExecutor(options).execute(input({ inputId: "input-2" }));
     expect(remote.calls.filter(m => m.method === "thread/start")).toHaveLength(1);
     expect(remote.calls.filter(m => m.method === "thread/resume")).toHaveLength(1);
@@ -1430,8 +1593,8 @@ describe("native Codex transport", () => {
     expect(await executor.execute(request)).toEqual({ text: "", threadId: "thread-1", turnId: "turn-1", toolCallCount: 1 });
     expect(request.requestApproval).toHaveBeenCalledWith(expect.objectContaining({ id: "900", toolCallId: "cmd", name: "Bash", input: expect.objectContaining({ command: "pwd" }), reason: "permission" }));
     expect(remote.calls.find(m => m.id === 900)?.result).toEqual({ decision: "decline" });
-    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event.type)).toEqual(["toolStarted", "toolCompleted"]);
-    expect(vi.mocked(request.onEvent).mock.calls[1][0]).toMatchObject({ failed: true, output: "denied" });
+    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event.type)).toEqual(["executionStatus", "toolStarted", "toolCompleted"]);
+    expect(vi.mocked(request.onEvent).mock.calls.find(([event]) => event.type === "toolCompleted")?.[0]).toMatchObject({ failed: true, output: "denied" });
   });
 
   it.each([
@@ -1466,13 +1629,13 @@ describe("native Codex transport", () => {
     const { executor } = await fixture();
     const requestApproval = vi.fn(async (request: NativeTurnApproval) => {
       expect(request).toEqual({ id: String(rpcId), toolCallId, name, input: params });
-      expect(events).toEqual([expect.objectContaining({ type: "toolStarted", id: toolCallId, name, input: expect.objectContaining(kind === "commandExecution" ? { command: "Get-Location" } : { type: "fileChange" }) })]);
+      expect(events).toEqual([waitingEvent, expect.objectContaining({ type: "toolStarted", id: toolCallId, name, input: expect.objectContaining(kind === "commandExecution" ? { command: "Get-Location" } : { type: "fileChange" }) })]);
       return decision;
     });
     expect(await executor.execute(input({ onEvent: async event => { await Promise.resolve(); events.push(event); }, requestApproval }))).toMatchObject({ toolCallCount: 1 });
     expect(requestApproval).toHaveBeenCalledTimes(1);
     expect(remote.calls.filter(m => m.id === rpcId)).toEqual([{ id: rpcId, result: { decision: reply } }]);
-    expect(events.map(event => event.type)).toEqual(["toolStarted", "toolCompleted"]);
+    expect(events.map(event => event.type)).toEqual(["executionStatus", "toolStarted", "toolCompleted"]);
   });
 
   it.each([undefined, null, 42, "", "   ", " item ", "item\n", "x".repeat(513)])("fails closed for invalid approval item ID %j", async itemId => {
@@ -1486,7 +1649,7 @@ describe("native Codex transport", () => {
     await expect(executor.execute(request)).rejects.toThrow("invalid tool item identifier");
     expect(remote.calls.find(m => m.id === "invalid-item")).toEqual({ id: "invalid-item", error: expect.objectContaining({ code: -32602 }) });
     expect(request.requestApproval).not.toHaveBeenCalled();
-    expect(request.onEvent).not.toHaveBeenCalled();
+    expect(vi.mocked(request.onEvent).mock.calls).toEqual([[waitingEvent]]);
     await expect(executor.execute(request)).rejects.toThrow("will not be replayed");
     expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(1);
   });
@@ -1502,7 +1665,7 @@ describe("native Codex transport", () => {
     await expect(executor.execute(request)).rejects.toThrow("does not belong to the active turn");
     expect(remote.calls.find(m => m.id === "stale")?.error).toMatchObject({ code: -32600 });
     expect(request.requestApproval).not.toHaveBeenCalled();
-    expect(request.onEvent).not.toHaveBeenCalled();
+    expect(vi.mocked(request.onEvent).mock.calls).toEqual([[waitingEvent]]);
   });
 
   it("answers approval broker errors without granting permission or replaying input", async () => {
@@ -1588,7 +1751,7 @@ describe("native Codex transport", () => {
     const request = input({ signal: controller.signal, requestApproval: async () => { approvalReady(); return await new Promise<"allow" | "deny">(resolve => { resolveApproval = resolve; }); } });
     const pending = executor.execute(request);
     await ready;
-    expect(vi.mocked(request.onEvent).mock.calls).toEqual([[expect.objectContaining({ type: "toolStarted", id: "edit-waiting", name: "Edit" })]]);
+    expect(vi.mocked(request.onEvent).mock.calls).toEqual([[waitingEvent], [expect.objectContaining({ type: "toolStarted", id: "edit-waiting", name: "Edit" })]]);
     await expect(new NativeCodexExecutor(options).execute(input({ inputId: "concurrent" }))).rejects.toThrow("already active");
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });

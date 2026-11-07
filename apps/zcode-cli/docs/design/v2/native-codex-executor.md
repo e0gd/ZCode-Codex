@@ -159,6 +159,54 @@ The terminal error is normalized before the adapter closes its child process con
 
 Initial acceptance covers exact-workspace isolation, no ZCode modelFactory calls, thread reuse, explicit denial, cancellation, event order, cold tool/text persistence, no fallback after errors and consistent live/replay output. Images and structured user questions are supported as specified below; other unsupported media and interactions fail explicitly. Native guide input is not consumed by a ZCode loop. Session forks, rewind and project-memory/model side jobs require separate native capability integration before being represented as supported.
 
+## Native waiting and retry visibility (2026-11-07)
+
+An admitted native turn may have no assistant text while the official executor waits
+for a response or retries. A spinner is not evidence that tools are running. The
+adapter publishes `executionStatus` observations (`waiting`, `retrying`) for the
+active parent turn, and Core appends the same safe `NativeExecutionStatus` session
+event used by desktop continuous and mobile replayable projection. Official retry
+notifications carry no reliable attempt limit or backoff duration; none is invented.
+Only `willRetry: true` produces `retrying`. Initial dispatch produces `waiting`.
+These observations contain no reasoning, provider response, prompt or credentials.
+
+ProductProjection alone owns the derived optional `control.nativeExecutionStatus`
+(status and observation time). It accepts only the current running turn and clears
+the observation on real text/tool/compaction progress and terminal/new-turn/resume
+boundaries. Replay rebuilds the same state; renderers only display it in the existing
+loading slot. Waiting means the native executor has not yet supplied visible work,
+not a claim of a hung request or active model reasoning. This adds no timer, request,
+retry, timeout, input replay, process kill, lock reset or provider fallback.
+
+```text
+official parent dispatch / willRetry -> adapter typed observation
+  -> Core persisted event (existing trace and turn) -> ProductProjection sole state
+  -> desktop continuous / Web replay + snapshot -> shared loading slot
+real text/tool/compact or terminal/new turn -> same projection clears status
+```
+
+Acceptance must cover immediate waiting before first text, retry before any text,
+progress/terminal clearing, stale turn exclusion, no fabricated retry counts, live
+and replay/snapshot parity, and a repeatable desktop/Web render scenario. An older
+hosted Web build ignores the additive field until its frontend is updated.
+
+## Exact encrypted-context failure diagnostics (2026-11-07)
+
+The official generic `other` category can wrap a complete JSON error body whose
+exact `error.code` is `encrypted_context_invalid`. The adapter may parse at most
+8192 UTF-8 bytes of that message and admit only this exact code with exact
+`error.type=invalid_request_error`. Prose, substrings, unknown codes, malformed or
+oversized JSON and arbitrary additional fields never become diagnostics. The
+specific provider code takes precedence over a previous stream retry classification;
+the actual official kind/source remain intact and inheritance is false. Core
+revalidates the allowlisted `nativeProviderErrorCode`, logs and persists a shared
+fixed message describing the rejected encrypted continuation. Raw bodies and
+encrypted content remain excluded. This diagnoses rejection; it neither repairs
+nor deletes context, forks a thread, switches providers, clears locks nor replays
+the task. Only the exact official string categories `other` and `badRequest` admit
+this extra provider code. Regression covers exact parsing, false matches, bounds, precedence,
+terminal sources and live/persisted safe messages.
+
 ## Native automatic-compaction notifications (2026-11-02)
 
 This is a notification bridge only. Codex retains automatic compaction policy and execution; no manual `/compact` routing, threshold/token-meter changes, summary request, or second model loop is introduced. Official `item/started` and `item/completed` with `item.type=contextCompaction` are accepted only for the active native thread and turn. The typed port forwards `contextCompactionStarted` / `contextCompactionCompleted` with native threadId, turnId and itemId. The adapter does not own compact operation state or dedupe. Deprecated `thread/compacted` has no item identity and is deliberately ignored, including repeated or co-delivered notifications; it never implies successful completion.

@@ -14,7 +14,7 @@ import type {
   ExecutionOutputPreview,
 } from "@zcode/contracts";
 import type { AgentRuntimeInternal } from "../internal.js";
-import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, nativeCodexErrorKind, nativeCodexErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { linkAbortSignal } from "../../tool/executor/timeout.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -271,7 +271,11 @@ export async function executeNativeTurn(
       permission,
       onEvent: async (event) => {
         input.signal.throwIfAborted();
-        if (event.type === "subagentUpdated") {
+        if (event.type === "executionStatus") {
+          // 官方重试此前仅缓存错误，桌面和网页均无可见事实；不把状态伪装成模型正文。
+          if (event.status !== "waiting" && event.status !== "retrying") throw new Error("Invalid native execution status");
+          await emit(SessionEventType.NativeExecutionStatus, { status: event.status });
+        } else if (event.type === "subagentUpdated") {
           await nativeChildren.update(event);
         } else if (event.type === "contextCompactionStarted" || event.type === "contextCompactionCompleted") {
           compactDelivery = compactDelivery.then(() => observeCompaction(event));
@@ -426,13 +430,18 @@ export async function executeNativeTurn(
     const nativeErrorSource = code === "NATIVE_CODEX_TURN_FAILED" || safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" ? source === "error" || source === "turn/completed" ? source : undefined : undefined;
     const inherited = error instanceof Error && "nativeErrorInherited" in error ? error.nativeErrorInherited : undefined;
     const nativeErrorInherited = nativeErrorSource !== undefined && typeof inherited === "boolean" ? inherited : undefined;
-    const message = nativeErrorKind === undefined ? safeMessages[safeCode] ?? "Native Codex turn failed." : nativeCodexErrorMessage(nativeErrorKind);
+    // provider code 只能来自共享精确白名单；未知正文与扩展字段不能借 other 进入持久化。
+    const providerCode = error instanceof Error && "nativeProviderErrorCode" in error ? nativeCodexProviderErrorCode(error.nativeProviderErrorCode) : undefined;
+    const nativeProviderCode = code === "NATIVE_CODEX_TURN_FAILED" && (nativeErrorKind === "other" || nativeErrorKind === "badRequest") ? providerCode : undefined;
+    const message = nativeProviderCode !== undefined ? nativeCodexProviderErrorMessage(nativeProviderCode)
+      : nativeErrorKind === undefined ? safeMessages[safeCode] ?? "Native Codex turn failed." : nativeCodexErrorMessage(nativeErrorKind);
     // 只接收四种 HTTP 类别的合法整数状态；不能把任意第三方字段带入诊断。
     const status = error instanceof Error && "httpStatusCode" in error ? error.httpStatusCode : undefined;
     const minimumHttpStatus = 100;
     const maximumHttpStatus = 599;
     const httpStatusCode = (safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" || nativeErrorKind === "httpConnectionFailed") && typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
     const safeNativeMetadata = {
+      ...(nativeProviderCode === undefined ? {} : { nativeProviderErrorCode: nativeProviderCode }),
       ...(nativeErrorKind === undefined ? {} : { nativeErrorKind }),
       ...(nativeErrorSource === undefined ? {} : { nativeErrorSource }),
       ...(nativeErrorInherited === undefined ? {} : { nativeErrorInherited }),

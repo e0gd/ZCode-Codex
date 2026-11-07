@@ -1402,6 +1402,19 @@ describe("cold conversation three-source merge", () => {
     expect(hookRows.map((row) => row.turnId)).not.toContain("runtime-turn-compact");
   });
 
+  it("preserves native waiting as a known event not synthesized by message hydration", () => {
+    const observation = event(3, SessionEventType.NativeExecutionStatus, { status: "waiting" }, "runtime-turn-2");
+    const merged = mergeColdConversationEvents({
+      memoryEvents: [observation],
+      messages: [userMessage("u1", "fixture", 1_000, "runtime-turn-1"), assistantMessage("a1", "u1", "done", 1_100, "runtime-turn-1")],
+      sessionId: "s1",
+    });
+    expect(merged.events.find(item => item.id === observation.id)).toMatchObject({
+      type: SessionEventType.NativeExecutionStatus, turnId: "runtime-turn-2", payload: { status: "waiting" },
+    });
+    expect(merged.diagnostics.some(diagnostic => diagnostic.code === "cold_merge.unclassified_event_preserved")).toBe(false);
+  });
+
   it("treats SessionInputPromoted as a known queue terminal during cold merge", () => {
     const queued = event(
       1,

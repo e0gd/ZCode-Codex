@@ -6138,6 +6138,8 @@ const enUS: Record<string, string> = {
   "chat.goalVerification.openSummary": "Expand summary",
   "chat.goalBanner.label": "Goal",
   "chat.apiRetryStatus": "Reconnecting... {attempt}/{maxRetries}",
+  "chat.nativeCodexWaiting": "Codex is waiting for output…",
+  "chat.nativeCodexRetrying": "Codex is retrying, waiting for output to resume…",
   "chat.target.title": "Goal",
   "chat.target.status.active": "Active",
   "chat.target.status.paused": "Paused",

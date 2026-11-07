@@ -128,6 +128,7 @@ export const SessionEventType = {
   StreamRecoveryRetryStarted: "stream_recovery_retry_started",
   StreamRecoveryBlocked: "stream_recovery_blocked",
   ModelNetworkStatus: "model_network_status",
+  NativeExecutionStatus: "native_execution_status",
   ModelAnomalyWarning: "model_anomaly_warning",
   NetworkRequestStatus: "network_request_status",
   ModelComplete: "model_complete",
@@ -808,6 +809,11 @@ export interface ModelStreamingPayload {
 
 export type ModelNetworkStatusPayload = ModelNetworkStatusEvent;
 
+/** 原生执行的安全观测；不推断官方未提供的重试次数、时延或隐藏推理。 */
+export interface NativeExecutionStatusPayload {
+  status: "waiting" | "retrying";
+}
+
 export type ModelAnomalyWarningCategory =
   | "tool_call_budget"
   | "repeated_tool_call"
@@ -1351,6 +1357,7 @@ export type SessionEventPayload =
   | StreamRecoveryRetryStartedPayload
   | StreamRecoveryBlockedPayload
   | ModelNetworkStatusPayload
+  | NativeExecutionStatusPayload
   | ModelAnomalyWarningPayload
   | NetworkRequestStatusPayload
   | ModelCompletePayload

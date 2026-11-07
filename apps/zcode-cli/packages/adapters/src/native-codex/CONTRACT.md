@@ -1,5 +1,15 @@
 # Native Codex adapter
 
+Native dispatch/retry observations expose only `executionStatus=waiting/retrying`
+for the active parent, without inferred retry counts or hidden reasoning. Core owns
+the persisted event; ProductProjection owns derived desktop/Web loading state.
+
+An at-most-8192-byte fully parsed JSON message with exact error.code
+`encrypted_context_invalid` and error.type `invalid_request_error` may retain that
+allowlisted nativeProviderErrorCode and a shared fixed message. It precedes generic
+stream-error inheritance while preserving official kind/source. Raw provider bodies
+are never exposed and execution/replay policies remain unchanged.
+
 Official turn errors retain only a shared-contract-allowlisted `nativeErrorKind`,
 fixed `nativeErrorSource` (`error` / `turn/completed`), retry-inheritance boolean
 and valid HTTP status. Known protocol string variants and the four HTTP object

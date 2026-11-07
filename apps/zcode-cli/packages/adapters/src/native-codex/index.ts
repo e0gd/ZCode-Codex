@@ -7,7 +7,7 @@ import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, 
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
 import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
-import { ASK_USER_QUESTION_TOOL_NAME, detectImageMediaType, normalizeImageMediaType, parseImageDataUrl, nativeCodexErrorKind, nativeCodexErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, detectImageMediaType, normalizeImageMediaType, parseImageDataUrl, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
 import { NativeChildTranscriptReader } from "./child-transcript.js";
 import { generateNativeCodexTitle } from "./title.js";
@@ -18,7 +18,6 @@ import { configureNativeCodexResources, prepareNativeCodexResources, type Prepar
 export type { NativeCodexResourcePreferences, NativeCodexResourceSnapshot } from "./contract.js";
 export { NativeCodexAccountController } from "./account.js";
 export type { NativeCodexAccountOptions } from "./account.js";
-
 type ExecuteInput = Parameters<NativeTurnExecutor["execute"]>[0];
 export interface NativeCodexOptions {
   workspacePath: string;
@@ -47,11 +46,21 @@ const nativeStructuredErrorKinds = new Set([...nativeStreamFailureKinds, "httpCo
 const minimumHttpStatus = 100;
 const maximumHttpStatus = 599;
 const nativeChildObservationIntervalMs = 250;
-
+const maximumNativeProviderErrorBytes = 8192;
 function nativeTurnError(value: unknown, fallbackMessage: string, source: "error" | "turn/completed", lastRetryStreamError?: Error): Error {
   const category = record(value).codexErrorInfo;
+  const rawMessage = record(value).message;
+  let nativeProviderErrorCode: ReturnType<typeof nativeCodexProviderErrorCode>;
+  // other 曾丢掉完整 JSON 内的加密续接错误；只解析有界正文并精确验证类型/代码，不匹配原文片段。
+  if ((category === "other" || category === "badRequest") && typeof rawMessage === "string"
+    && rawMessage.length <= maximumNativeProviderErrorBytes && Buffer.byteLength(rawMessage, "utf8") <= maximumNativeProviderErrorBytes) {
+    try {
+      const providerError = record(record(JSON.parse(rawMessage)).error);
+      if (providerError.type === "invalid_request_error") nativeProviderErrorCode = nativeCodexProviderErrorCode(providerError.code);
+    } catch { /* 非完整 JSON 保留原有安全分类；解析异常及原始正文不得跨边界。 */ }
+  }
   // 0.166 重试耗尽时只发 other；保留本轮最后一次明确的安全分类，不能跨轮或覆盖更具体错误。
-  if (category === "other" && lastRetryStreamError) return Object.assign(lastRetryStreamError, { nativeErrorSource: source, nativeErrorInherited: true });
+  if (category === "other" && nativeProviderErrorCode === undefined && lastRetryStreamError) return Object.assign(lastRetryStreamError, { nativeErrorSource: source, nativeErrorInherited: true });
   const info = record(category);
   const keys = Object.keys(info);
   const candidate = nativeCodexErrorKind(typeof category === "string" ? category : keys.length === 1 ? keys[0] : undefined);
@@ -65,10 +74,13 @@ function nativeTurnError(value: unknown, fallbackMessage: string, source: "error
   // 官方结构化错误可安全分类；原始 message/additionalDetails 可能含凭据，不能直接展示或落盘。
   const status = record(details).httpStatusCode;
   const httpStatusCode = kind !== undefined && (nativeStreamFailureKinds.has(kind) || kind === "httpConnectionFailed") && typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
-  const message = kind === undefined ? fallbackMessage : nativeCodexErrorMessage(kind);
+  const message = nativeProviderErrorCode === undefined
+    ? kind === undefined ? fallbackMessage : nativeCodexErrorMessage(kind)
+    : nativeCodexProviderErrorMessage(nativeProviderErrorCode);
   return Object.assign(new Error(message + (httpStatusCode === undefined ? "" : ` (HTTP ${httpStatusCode})`)), {
     code: kind !== undefined && nativeStreamFailureKinds.has(kind) ? "NATIVE_CODEX_RESPONSE_STREAM_FAILED" : "NATIVE_CODEX_TURN_FAILED",
     ...(kind === undefined ? {} : { nativeErrorKind: kind }),
+    ...(nativeProviderErrorCode === undefined ? {} : { nativeProviderErrorCode }),
     nativeErrorSource: source, nativeErrorInherited: false,
     ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
   });
@@ -438,6 +450,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         const error = nativeTurnError(p.error, "Official Codex reported a turn error.", "error", p.willRetry === true ? undefined : lastRetryStreamError);
         if (p.willRetry === true) {
           lastRetryStreamError = "code" in error && error.code === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" ? error : undefined;
+          await emit({ type: "executionStatus", status: "retrying" });
         } else throw error;
       }
     };
@@ -586,6 +599,9 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         parentCompleted = false;
         lastRetryStreamError = undefined;
         starting = true;
+        // 直到真实正文/工具出现前明确显示等待；官方未提供次数和 backoff，不能编造。
+        await emit({ type: "executionStatus", status: "waiting" });
+        input.signal.throwIfAborted();
         const started = record(await connection!.request("turn/start", { threadId, model, ...(resolvedModel ? { effort: effort ?? null } : {}), approvalPolicy: permission.approvalPolicy, sandboxPolicy: permission.sandboxPolicy, additionalContext, input: items }));
         turnId = identifier(record(started.turn).id);
         starting = false;

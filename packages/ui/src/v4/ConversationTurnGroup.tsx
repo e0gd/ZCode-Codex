@@ -31,6 +31,7 @@ import type {
   ApiRetryState,
   AttachmentRef,
   CommandAck,
+  ConversationSnapshot,
   ConversationRowTarget,
 } from "@zcode/shared/zcode-protocol-v4";
 import { ChatLoading } from "@/components/ai-elements/chat-loading.js";
@@ -122,6 +123,7 @@ interface ConversationTurnGroupProps {
   nowMs?: number;
   /** 仅由 Timeline 注入给当前 live turn；历史 turn 永远不携带运行时 retry。 */
   apiRetry?: ApiRetryState | null;
+  nativeExecutionStatus?: ConversationSnapshot["control"]["nativeExecutionStatus"];
   context: ConversationRowRenderContext;
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
@@ -217,15 +219,19 @@ function toRetryStatus(apiRetry: ApiRetryState): ZCodeApiRetryStatus {
 
 function TurnChatLoadingSlot({
   apiRetry,
+  nativeExecutionStatus,
   eligible,
   initialElapsedMs,
 }: {
   apiRetry: ApiRetryState | null;
+  nativeExecutionStatus?: ConversationSnapshot["control"]["nativeExecutionStatus"];
   eligible: boolean;
   initialElapsedMs: number;
 }) {
   const { intl, locale } = useZCodeIntl();
   const retryStatus = useMemo(() => (apiRetry ? toRetryStatus(apiRetry) : null), [apiRetry]);
+  // 原生执行没有可靠的重试次数/退避时间，只展示投影事实；交互或压缩期间仍由原有 UI 独占反馈。
+  const nativeStatus = eligible ? nativeExecutionStatus : null;
   // 配置读取尚未发出模型请求，首次恢复就显示进度，避免用户误以为消息已发送。
   // 其余前两次短暂恢复对用户等价于普通加载；保留 apiRetry 运行态，但只在
   // 第三次重试开始后显示计数。必须在 retry/loading 分支前收敛，否则会留下空 slot，
@@ -239,7 +245,23 @@ function TurnChatLoadingSlot({
   if (!visibleRetryStatus && !eligible) return null;
   return (
     <div data-zcode-chat-loading-slot="true" className="min-h-5">
-      {visibleRetryStatus ? (
+      {nativeStatus ? (
+        <span
+          role="status"
+          aria-live="polite"
+          data-native-execution-status={nativeStatus.status}
+          className="inline-flex min-h-7 max-w-full items-center px-1 text-ui-base text-foreground-subtle"
+        >
+          <span className="animated-gradient-text animated-gradient-text-subtle break-words font-medium">
+            {intl.formatMessage({
+              id:
+                nativeStatus.status === "retrying"
+                  ? "chat.nativeCodexRetrying"
+                  : "chat.nativeCodexWaiting",
+            })}
+          </span>
+        </span>
+      ) : visibleRetryStatus ? (
         <ChatApiRetryStatus apiRetry={visibleRetryStatus} intl={intl} locale={locale} />
       ) : (
         // running 是 ChatLoading 的权威事实；额外静默计时会让 projection
@@ -906,6 +928,7 @@ function ConversationWorkSegmentFlow({
 function ConversationTurnFlow({
   unit,
   apiRetry,
+  nativeExecutionStatus,
   context,
   onFork,
   onRetry,
@@ -920,6 +943,7 @@ function ConversationTurnFlow({
 }: {
   unit: ConversationTurnRenderUnit;
   apiRetry: ApiRetryState | null;
+  nativeExecutionStatus: ConversationSnapshot["control"]["nativeExecutionStatus"];
   context: ConversationRowRenderContext;
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
@@ -966,6 +990,7 @@ function ConversationTurnFlow({
         />
         <TurnChatLoadingSlot
           apiRetry={apiRetry}
+          nativeExecutionStatus={nativeExecutionStatus}
           eligible={showLoading}
           initialElapsedMs={unit.workStatus?.durationMs ?? 0}
         />
@@ -1046,6 +1071,7 @@ function ConversationTurnFlow({
       ))}
       <TurnChatLoadingSlot
         apiRetry={apiRetry}
+        nativeExecutionStatus={nativeExecutionStatus}
         eligible={showLoading}
         initialElapsedMs={unit.workStatus?.durationMs ?? 0}
       />
@@ -1099,6 +1125,7 @@ function resolveWorkflowNotification(
 function ConversationBackgroundResultWork({
   unit,
   apiRetry,
+  nativeExecutionStatus,
   context,
   onFork,
   onRetry,
@@ -1110,6 +1137,7 @@ function ConversationBackgroundResultWork({
 }: {
   unit: ConversationTurnRenderUnit;
   apiRetry: ApiRetryState | null;
+  nativeExecutionStatus: ConversationSnapshot["control"]["nativeExecutionStatus"];
   context: ConversationRowRenderContext;
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
@@ -1287,6 +1315,7 @@ function ConversationBackgroundResultWork({
       ) : null}
       <TurnChatLoadingSlot
         apiRetry={apiRetry}
+        nativeExecutionStatus={nativeExecutionStatus}
         eligible={showLoading}
         initialElapsedMs={unit.workStatus?.durationMs ?? 0}
       />
@@ -1298,6 +1327,7 @@ function ConversationTurnGroupImpl({
   unit,
   nowMs = Date.now(),
   apiRetry = null,
+  nativeExecutionStatus = null,
   context,
   onFork,
   onRetry,
@@ -1565,6 +1595,9 @@ function ConversationTurnGroupImpl({
               <ConversationBackgroundResultWork
                 unit={unit}
                 apiRetry={apiRetry}
+                nativeExecutionStatus={
+                  unit.isRunning && unit.isLastTurn ? nativeExecutionStatus : null
+                }
                 context={assistantRowContext}
                 onFork={canForkLatestAssistant ? onFork : undefined}
                 onRetry={onRetry}
@@ -1583,6 +1616,9 @@ function ConversationTurnGroupImpl({
             <ConversationTurnFlow
               unit={unit}
               apiRetry={apiRetry}
+              nativeExecutionStatus={
+                unit.isRunning && unit.isLastTurn ? nativeExecutionStatus : null
+              }
               context={assistantRowContext}
               onFork={canForkLatestAssistant ? onFork : undefined}
               onRetry={onRetry}
@@ -1709,6 +1745,7 @@ function ConversationTurnGroupImpl({
         <ConversationTurnFlow
           unit={unit}
           apiRetry={apiRetry}
+          nativeExecutionStatus={unit.isRunning && unit.isLastTurn ? nativeExecutionStatus : null}
           context={assistantRowContext}
           onEdit={onEdit}
           editWorkspaceRewindAvailability={editWorkspaceRewindAvailability}

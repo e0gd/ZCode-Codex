@@ -147,6 +147,30 @@ function fixture(nativeTurnExecutor: NativeTurnExecutor, deps: Partial<AgentRunt
 }
 
 const TOOL_ID = "codex-item-42";
+
+describe("native waiting observations", () => {
+  it("persists safe waiting/retry facts before any text without creating assistant content", async () => {
+    const gate = Promise.withResolvers<void>();
+    const observed = Promise.withResolvers<void>();
+    const store = createRecordingMessageStore();
+    const { runtime, eventStore, sessionId, modelFactory } = fixture({ async execute(input) {
+      await input.onEvent({ type: "executionStatus", status: "waiting" });
+      await input.onEvent({ type: "executionStatus", status: "retrying" });
+      observed.resolve(); await gate.promise;
+      return { text: "", threadId: "thread", toolCallCount: 0 };
+    } }, { sessionStore: store as unknown as SessionStorePort });
+    const turn = runtime.executeTurn("fixture");
+    await observed.promise;
+    const events = await eventStore.getEvents(sessionId);
+    expect(events.filter(event => event.type === SessionEventType.NativeExecutionStatus).map(event => event.payload)).toEqual([{ status: "waiting" }, { status: "retrying" }]);
+    expect(events.some(event => event.type === SessionEventType.ModelStreaming)).toBe(false);
+    const assistantIds = new Set(store.savedMessages.filter(message => message.role === "assistant").map(message => message.id));
+    expect(store.savedParts.some(part => part.type === "text" && assistantIds.has(part.messageID))).toBe(false);
+    gate.resolve(); await turn;
+    expect(modelFactory).not.toHaveBeenCalled();
+  });
+});
+
 const APPROVAL_ID = "rpc-approval-7";
 const INPUT_ID = "native-approval-input";
 const REQUEST_ID = `native-codex:${INPUT_ID}:${APPROVAL_ID}`;
@@ -1181,6 +1205,26 @@ describe("native turn execution", () => {
       expect(persisted?.error?.data).toHaveProperty("httpStatusCode", 502);
     } else expect(persisted?.error?.data).not.toHaveProperty("httpStatusCode");
     expect(JSON.stringify([diagnostic, persisted?.error])).not.toMatch(/secret-provider-message|private-provider-detail|private-provider-kind|private-source/);
+  });
+
+  it.each(["encrypted_context_invalid", "private-code", undefined])("revalidates exact encrypted-context metadata and preserves a safe live/persisted message (%s)", async nativeProviderErrorCode => {
+    const warn = vi.fn();
+    const logger = { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn(), child: vi.fn() }; logger.child.mockReturnValue(logger);
+    const store = createRecordingMessageStore();
+    const failure = Object.assign(new Error("private-provider-body"), { code: "NATIVE_CODEX_TURN_FAILED", nativeErrorKind: "other", nativeErrorSource: "error", nativeErrorInherited: false, nativeProviderErrorCode });
+    const { runtime } = fixture({ execute: async () => { throw failure; } }, { logger, sessionStore: store as unknown as SessionStorePort });
+    await expect(runtime.executeTurn("fixture")).rejects.toBeDefined();
+    const diagnostic = warn.mock.calls.find(([event]) => event === "native_codex.turn.failed")?.[1];
+    const persisted = store.savedMessages.filter(message => message.role === "assistant").at(-1)?.error?.data;
+    if (nativeProviderErrorCode === "encrypted_context_invalid") {
+      expect(diagnostic?.error).toMatchObject({ nativeProviderErrorCode });
+      expect(persisted).toMatchObject({ nativeProviderErrorCode, message: expect.stringContaining("encrypted continuation context") });
+      expect(persisted.message).toBe(diagnostic.error.message);
+    } else {
+      expect(diagnostic?.error).not.toHaveProperty("nativeProviderErrorCode");
+      expect(persisted).not.toHaveProperty("nativeProviderErrorCode");
+    }
+    expect(JSON.stringify([diagnostic, persisted])).not.toMatch(/private-provider-body|private-code/);
   });
 
   it.each([

@@ -171,6 +171,8 @@ const MEMORY_ONLY_EVENT_TYPES = new Set<string>([
   // （兜底分支同样保留），而是每次冷恢复刷一条 unclassified 诊断，把"真的漏了词汇表"这个
   // 信号淹掉。
   SessionEventType.DynamicWorkflowRunProgress,
+  // 状态观测没有 message/part 对应物；保留其轮次身份，由投影在进展或终态清理。
+  SessionEventType.NativeExecutionStatus,
   SessionEventType.TargetChanged,
   SessionEventType.RewindTriggered,
   SessionEventType.TurnExecutionModelFallback,

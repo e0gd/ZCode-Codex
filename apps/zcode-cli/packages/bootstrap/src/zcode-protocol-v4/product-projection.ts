@@ -1423,6 +1423,33 @@ export class ProductProjection {
 
   private reduce(fact: CanonicalConversationFact): ConversationDelta[] {
     const event = fact.event;
+    const payload = event.payload as Record<string, unknown>;
+    const progress = event.type === SessionEventType.ModelStreaming
+      ? payload.kind === "text_delta" && typeof payload.delta === "string" && payload.delta.length > 0
+      : event.type === SessionEventType.ToolCallStarted || event.type === SessionEventType.ToolCallProgress
+        || event.type === SessionEventType.ToolCallResult || event.type === SessionEventType.CompactStarted
+        || event.type === SessionEventType.CompactCompleted;
+    const boundary = event.type === SessionEventType.SessionResumed
+      || (event.type === SessionEventType.TurnStarted && fact.semanticKind === "userIntent");
+    const terminal = event.type === SessionEventType.TurnComplete || event.type === SessionEventType.TurnError;
+    const clearNativeStatus = this.snapshot.control.nativeExecutionStatus != null
+      && (boundary || ((progress || terminal) && this.isRunning()
+        && event.turnId !== undefined && String(event.turnId) === this.currentTurnId));
+    const deltas = this.reduceEvent(fact);
+    if (!clearNativeStatus) return deltas;
+    // 同一事件可能已有 control 整键替换；在原 patch 上清理，避免第二个旧快照覆盖工具/终态。
+    let patched = false;
+    const cleared = deltas.map(delta => {
+      if (delta.op !== "state.updated" || !delta.patch.control) return delta;
+      patched = true;
+      return { ...delta, patch: { ...delta.patch, control: { ...delta.patch.control, nativeExecutionStatus: null } } };
+    });
+    if (!patched) cleared.push({ op: "state.updated", patch: this.controlPatch({ nativeExecutionStatus: null }) });
+    return cleared;
+  }
+
+  private reduceEvent(fact: CanonicalConversationFact): ConversationDelta[] {
+    const event = fact.event;
     switch (event.type) {
       case SessionEventType.SessionCreated:
         return this.onSessionCreated(event);
@@ -1455,6 +1482,12 @@ export class ProductProjection {
       }
       case SessionEventType.ModelNetworkStatus:
         return this.onModelNetworkStatus(event);
+      case SessionEventType.NativeExecutionStatus: {
+        const status = (event.payload as { status?: unknown }).status;
+        if (!this.isRunning() || event.turnId === undefined || String(event.turnId) !== this.currentTurnId
+          || (status !== "waiting" && status !== "retrying")) return [];
+        return [{ op: "state.updated", patch: this.controlPatch({ nativeExecutionStatus: { status, at: this.ms(event) } }) }];
+      }
       case SessionEventType.StreamRecoveryStarted:
         return this.onStreamRecoveryStarted(event);
       case SessionEventType.StreamRecoveryTailDiscarded:
