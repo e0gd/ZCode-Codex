@@ -41,6 +41,12 @@ reconnection. The active handler counts until settled. Overflow reports
 `NATIVE_CODEX_EVENT_BACKLOG_LIMIT`, closes the native process connection and keeps
 dispatch receipts; no input is replayed and no queued fact is silently discarded.
 
+Admission filters unconsumed reasoning, legacy mirrors, telemetry and parent command
+output deltas before queue reservation. All server RPC requests and supported
+parent/child facts retain the existing delivery path and ownership checks. Child
+membership is not decided before queued spawn facts can establish it. Overflow
+diagnostics contain only a count/byte reason and numeric sizes, never payload data.
+
 `resolveResources` returns one turn's Host-owned resource preferences and trusted
 effective ZCode MCP/skill snapshot. The adapter reads only an explicitly selected
 Codex TOML file's MCP table, expands explicit skill directories to concrete skill

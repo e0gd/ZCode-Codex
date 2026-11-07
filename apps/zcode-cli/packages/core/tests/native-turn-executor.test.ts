@@ -1115,7 +1115,7 @@ describe("native turn execution", () => {
     expect(modelFactory).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, "NATIVE_CODEX_UNSUPPORTED_INTERACTION", "NATIVE_CODEX_FINAL_TEXT_MISMATCH", "NATIVE_CODEX_RESPONSE_STREAM_FAILED", "NATIVE_CODEX_AUTH_SOURCE_MISMATCH", "NATIVE_CODEX_SUBSCRIPTION_AUTH_REQUIRED", "NATIVE_CODEX_SUBSCRIPTION_MODEL_UNAVAILABLE"])("logs safe structured failure diagnostics (%s)", async code => {
+  it.each([undefined, "NATIVE_CODEX_UNSUPPORTED_INTERACTION", "NATIVE_CODEX_FINAL_TEXT_MISMATCH", "NATIVE_CODEX_RESPONSE_STREAM_FAILED", "NATIVE_CODEX_EVENT_BACKLOG_LIMIT", "NATIVE_CODEX_AUTH_SOURCE_MISMATCH", "NATIVE_CODEX_SUBSCRIPTION_AUTH_REQUIRED", "NATIVE_CODEX_SUBSCRIPTION_MODEL_UNAVAILABLE"])("logs safe structured failure diagnostics (%s)", async code => {
     const warn = vi.fn();
     const logger = { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn(), child: vi.fn() };
     logger.child.mockReturnValue(logger);
@@ -1150,6 +1150,28 @@ describe("native turn execution", () => {
     } else expect(diagnostic?.error).not.toHaveProperty("httpStatusCode");
     expect(JSON.stringify(diagnostic)).not.toMatch(/secret-key|raw provider response|private-provider-details|private user input/);
     expect(modelFactory).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reason: "count", pendingCount: 1024, pendingBytes: 400000, incomingBytes: 100, private: "secret-event-body" },
+    { reason: "bytes", pendingCount: 15, pendingBytes: 32000000, incomingBytes: 2000000 },
+    { reason: "secret-event-body", pendingCount: 1024, pendingBytes: 0, incomingBytes: 0 },
+    { reason: "count", pendingCount: 1025, pendingBytes: 0, incomingBytes: 0 },
+    { reason: "bytes", pendingCount: 1, pendingBytes: -1, incomingBytes: 0 },
+    { reason: "bytes", pendingCount: 1, pendingBytes: 0, incomingBytes: Infinity },
+  ])("persists specific backlog errors and logs only bounded queue metadata %#", async backlog => {
+    const warn = vi.fn();
+    const logger = { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn(), child: vi.fn() }; logger.child.mockReturnValue(logger);
+    const store = createRecordingMessageStore();
+    const { runtime } = fixture({ execute: async () => { throw Object.assign(new Error("secret-event-body"), { code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT", backlog }); } }, { logger, sessionStore: store as unknown as SessionStorePort });
+    await expect(runtime.executeTurn("fixture")).rejects.toBeDefined();
+    const diagnostic = warn.mock.calls.find(([event]) => event === "native_codex.turn.failed")?.[1];
+    const persisted = store.savedMessages.filter(message => message.role === "assistant").at(-1);
+    expect(persisted?.error).toMatchObject({ data: { code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT", message: expect.stringContaining("memory budget") } });
+    if (backlog.reason === "count" && backlog.pendingCount === 1024 || backlog.reason === "bytes" && backlog.pendingBytes === 32000000) {
+      expect(diagnostic?.error.backlog).toEqual({ reason: backlog.reason, pendingCount: backlog.pendingCount, pendingBytes: backlog.pendingBytes, incomingBytes: backlog.incomingBytes });
+    } else expect(diagnostic?.error).not.toHaveProperty("backlog");
+    expect(JSON.stringify([diagnostic, persisted?.error])).not.toContain("secret-event-body");
   });
 
   it("propagates native failure without falling back to the model", async () => {

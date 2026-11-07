@@ -1,5 +1,14 @@
 # Tool Change Chain Spec
 
+Native event admission filters unused reasoning/telemetry and parent output deltas
+before the existing bounded queue. Supported tool/activity/child items and all RPC
+requests remain ordered through the existing owner/thread/turn checks; a queued
+spawn can still establish a child before its next queued notification. Queue count
+and byte limits remain unchanged and accepted-fact overflow still closes the native
+connection without replay. Core retains the safe specific backlog error and bounded
+numeric diagnostics. Desktop continuous and Web replayable keep the same facts and
+error persistence path; there is no tool schema or approval-policy change.
+
 Native child command progress retains only a 4096-character output tail in the
 adapter, together with incremental byte/line totals. Core uses those totals for
 the existing bounded preview; the official final output is persisted unchanged.

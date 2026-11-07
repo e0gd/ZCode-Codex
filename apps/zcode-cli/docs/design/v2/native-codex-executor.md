@@ -246,6 +246,41 @@ Regression evidence includes option and custom-text submission, multiple questio
 
 ## Validation
 
+### Native notification admission (2026-11-07)
+
+The adapter admits only notifications consumed by its existing parent/child handlers
+before reserving the shared 1024-pending / 32 MiB delivery budget. Reasoning deltas,
+reasoning items, legacy mirrors and other unconsumed telemetry must not occupy the
+serialized persistence queue. Parent command/file output deltas are also unconsumed;
+the official final item remains authoritative. Child output deltas, child user input,
+agent text, supported tool/activity items, compaction, turn identities and errors
+remain ordered. Do not filter using the current child map at admission: its trusted
+spawn relation may still be waiting earlier in that same queue. Ownership and stale
+turn checks remain in the existing serialized handler.
+
+Every server request (a message with an RPC id) retains admission and the existing
+approval/question/unsupported-request checks. Filtering cannot grant permissions,
+discard a request needing a response or silently drop an accepted execution fact.
+The active handler counts until settled; accepted startup/live facts still fail
+closed at the same count/byte limits, close the native connection and preserve input
+receipts without replay. Overflow diagnostics contain only the fixed reason
+(`count`/`bytes`) and bounded numeric queue sizes, never event bodies or method data.
+Core preserves the specific safe backlog error code in diagnostics and persisted
+assistant errors so refresh and cold recovery do not turn it into a generic failure.
+
+```text
+native notification → consumed-shape admission → same bounded serial queue
+                      └─ unused telemetry: no queued work
+                    → existing owner/thread/turn checks → Core persistence
+                    → desktop continuous / mobile replayable
+```
+
+Regression must send an official-style reasoning burst above the count limit before
+turn/start acknowledgement and behind a blocked consumer, preserve subsequent text,
+tool/child/compaction facts and RPC responses, and retain count/byte overflow for
+accepted facts. Use an isolated official binary with a local synthetic provider to
+verify that ignored reasoning traffic cannot terminate an otherwise small turn.
+
 ### Native child observation
 
 Native command observations keep `aggregatedOutput` only in their output path, never

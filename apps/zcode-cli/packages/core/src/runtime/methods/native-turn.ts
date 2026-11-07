@@ -413,6 +413,7 @@ export async function executeNativeTurn(
       NATIVE_CODEX_UNSUPPORTED_INTERACTION: "Codex requested an unsupported interaction. No permission was granted.",
       NATIVE_CODEX_FINAL_TEXT_MISMATCH: "Native final text disagrees with streamed text.",
       NATIVE_CODEX_RESPONSE_STREAM_FAILED: "Official Codex could not complete the response stream. Check the API provider and network before sending again.",
+      NATIVE_CODEX_EVENT_BACKLOG_LIMIT: "Codex event delivery exceeded its memory budget. Inspect the thread before continuing; the input was not replayed.",
       NATIVE_CODEX_AUTH_SOURCE_MISMATCH: "Create a new task to switch between an API provider and ChatGPT subscription. Your existing task history is preserved.",
       NATIVE_CODEX_SUBSCRIPTION_AUTH_REQUIRED: "Sign in to ChatGPT subscription in Manage Models, then try again.",
       NATIVE_CODEX_SUBSCRIPTION_MODEL_UNAVAILABLE: "This model or reasoning level is unavailable for ChatGPT subscription. Refresh the subscription model list in Manage Models and select an available model.",
@@ -423,6 +424,16 @@ export async function executeNativeTurn(
     const minimumHttpStatus = 100;
     const maximumHttpStatus = 599;
     const httpStatusCode = safeCode === "NATIVE_CODEX_RESPONSE_STREAM_FAILED" && typeof status === "number" && Number.isInteger(status) && status >= minimumHttpStatus && status <= maximumHttpStatus ? status : undefined;
+    const candidate = error instanceof Error && "backlog" in error ? error.backlog : undefined;
+    const backlogMaximumBytes = 32 * 1024 * 1024;
+    const backlogMaximumCount = 1024;
+    // 只记有界数值，不读取或落盘触发溢出的事件正文。
+    const backlog = safeCode === "NATIVE_CODEX_EVENT_BACKLOG_LIMIT" && candidate && typeof candidate === "object"
+      && "reason" in candidate && (candidate.reason === "count" || candidate.reason === "bytes")
+      && "pendingCount" in candidate && typeof candidate.pendingCount === "number" && Number.isInteger(candidate.pendingCount) && candidate.pendingCount >= 0 && candidate.pendingCount <= backlogMaximumCount
+      && "pendingBytes" in candidate && typeof candidate.pendingBytes === "number" && Number.isInteger(candidate.pendingBytes) && candidate.pendingBytes >= 0 && candidate.pendingBytes <= backlogMaximumBytes
+      && "incomingBytes" in candidate && typeof candidate.incomingBytes === "number" && Number.isInteger(candidate.incomingBytes) && candidate.incomingBytes >= 0 && candidate.incomingBytes <= backlogMaximumBytes
+      ? { reason: candidate.reason, pendingCount: candidate.pendingCount, pendingBytes: candidate.pendingBytes, incomingBytes: candidate.incomingBytes } : undefined;
     this.logger?.warn("native_codex.turn.failed", {
       sessionId: this.sessionId,
       inputId: input.inputId,
@@ -435,6 +446,7 @@ export async function executeNativeTurn(
         code: safeCode,
         message: safeMessages[safeCode] ?? "Native Codex turn failed; original cause is preserved for the caller.",
         ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
+        ...(backlog === undefined ? {} : { backlog }),
       },
     });
     // 连接失败可先于 onEvent 落盘结束；先排空已接收通知，避免 failed 后又追加 started。

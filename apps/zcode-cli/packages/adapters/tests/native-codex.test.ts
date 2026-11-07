@@ -112,14 +112,14 @@ describe("native notification backlog", () => {
       void (async () => {
         for (let batch = 0; batch < 4; batch++) {
           await new Promise<void>(resolve => setImmediate(resolve));
-          for (let index = 0; index < 300; index++) emit({ method: "ignored", params: {} });
+          for (let index = 0; index < 300; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "reply", delta: "x" } });
         }
         emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
       })();
       return true;
     });
     const { executor } = await fixture();
-    await expect(executor.execute(input())).resolves.toMatchObject({ threadId: "thread-1" });
+    await expect(executor.execute(input())).resolves.toMatchObject({ threadId: "thread-1", text: "x".repeat(1200) });
     expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
   });
 
@@ -128,13 +128,15 @@ describe("native notification backlog", () => {
       if (message.method !== "turn/start") return false;
       const count = kind === "count" ? 1025 : 17;
       const delta = kind === "bytes" ? "x".repeat(2 * 1024 * 1024) : "x";
-      for (let index = 0; index < count; index++) emit({ method: "ignored", params: { delta } });
+      for (let index = 0; index < count; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "reply", delta } });
       emit({ id: message.id, result: { turn: { id: "turn-1" } } });
       emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
       return true;
     });
     const { executor } = await fixture();
-    await expect(executor.execute(input())).rejects.toMatchObject({ code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT" });
+    await expect(executor.execute(input())).rejects.toMatchObject({ code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT", backlog: {
+      reason: kind, pendingCount: kind === "count" ? 1024 : 15, pendingBytes: expect.any(Number), incomingBytes: expect.any(Number),
+    } });
     expect(remote.children[0]!.kill).toHaveBeenCalled();
     expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
   });
@@ -144,7 +146,7 @@ describe("native notification backlog", () => {
     const remote = server((message, emit) => {
       if (message.method !== "turn/start") return false;
       emit({ id: message.id, result: { turn: { id: "turn-1" } } });
-      flood = () => { for (let index = 0; index < 1025; index++) emit({ method: "ignored", params: {} }); };
+      flood = () => { for (let index = 0; index < 1025; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "message", delta: "x" } }); };
       setImmediate(() => emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "message", delta: "hello" } }));
       return true;
     });
@@ -155,6 +157,45 @@ describe("native notification backlog", () => {
     await expect(running).rejects.toMatchObject({ code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT" });
     release();
     expect(remote.children[0]!.kill).toHaveBeenCalled();
+  });
+
+  it.each([false, true])("does not budget unused official reasoning, telemetry or parent output (blocked: %s)", async blocked => {
+    let release!: () => void;
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const noise = (emit: (message: Message) => void) => {
+      for (let index = 0; index < 1600; index++) emit({ method: "item/reasoning/summaryTextDelta", params: { ...activeParams, itemId: "reason", delta: "private-reasoning" } });
+      const delta = "unused-output".repeat(100_000);
+      for (let index = 0; index < 30; index++) emit({ method: "item/commandExecution/outputDelta", params: { ...activeParams, itemId: "parent-command", delta } });
+      for (const method of ["item/started", "item/completed"]) emit({ method, params: { ...activeParams, item: { type: "reasoning", id: "reason", text: "private-reasoning" } } });
+      emit({ method: "codex/event/raw_response_item", params: { data: "private-reasoning" } });
+      emit({ method: "thread/tokenUsage/updated", params: {} });
+    };
+    const remote = server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      if (!blocked) noise(emit);
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      finish = () => {
+        if (blocked) noise(emit);
+        emit({ method: "item/completed", params: { ...activeParams, item: { type: "agentMessage", id: "reply", text: "visible" } } });
+        emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+        release();
+      };
+      setImmediate(() => {
+        emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "reply", delta: "visible" } });
+        if (!blocked) finish();
+      });
+      return true;
+    });
+    const events: NativeTurnEvent[] = [];
+    const { executor } = await fixture();
+    await expect(executor.execute(input({ onEvent: async event => {
+      events.push(event);
+      if (blocked && event.type === "textStarted") { finish(); await gate; }
+    } }))).resolves.toMatchObject({ text: "visible" });
+    expect(events.map(event => event.type)).toEqual(["textStarted", "textDelta", "textCompleted"]);
+    expect(JSON.stringify(events)).not.toContain("private-reasoning");
+    expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
   });
 });
 

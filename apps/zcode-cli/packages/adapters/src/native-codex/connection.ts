@@ -20,6 +20,21 @@ export const identifier = (value: unknown): string => {
   return value;
 };
 export type RpcMessage = { method: string; params: RecordValue; id?: string | number };
+export const nativeToolTypes = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "subAgentActivity", "webSearch", "imageView", "imageGeneration"]);
+const nativeDeliveryMethods = new Set(["item/agentMessage/delta", "turn/started", "turn/completed", "error"]);
+
+/** 只过滤从未被消费的通知；child 关系可能仍在前面的队列里，不能提前按 membership 丢弃。 */
+export function consumesNativeNotification(message: RpcMessage, parentThreadId: string): boolean {
+  if (message.id !== undefined) return true;
+  if (nativeDeliveryMethods.has(message.method)) return true;
+  if (message.method === "item/commandExecution/outputDelta" || message.method === "item/fileChange/outputDelta") {
+    return !parentThreadId || message.params.threadId !== parentThreadId;
+  }
+  if (message.method !== "item/started" && message.method !== "item/completed") return false;
+  const item = record(message.params.item);
+  return item.type === "agentMessage" || item.type === "userMessage" || item.type === "contextCompaction"
+    || (nativeToolTypes.has(String(item.type)) && (item.type !== "subAgentActivity" || item.kind === "started"));
+}
 
 /** 只保留结构化拒绝码；服务端错误正文可能含 provider 凭据或完整用户内容。 */
 export class NativeCodexRpcError extends Error {
@@ -40,7 +55,10 @@ export class NativeNotificationBudget {
   reserve(message: RpcMessage, onOverflow: (error: Error) => void): PendingNativeNotification | undefined {
     const bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
     if (this.pending >= nativeNotificationMaxPending || this.pendingBytes + bytes > nativeNotificationMaxPendingBytes) {
-      onOverflow(Object.assign(new Error("Codex event delivery exceeded its memory budget. Inspect the thread before continuing; the input was not replayed."), { code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT" }));
+      onOverflow(Object.assign(new Error("Codex event delivery exceeded its memory budget. Inspect the thread before continuing; the input was not replayed."), {
+        code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT",
+        backlog: { reason: this.pending >= nativeNotificationMaxPending ? "count" : "bytes", pendingCount: this.pending, pendingBytes: this.pendingBytes, incomingBytes: bytes },
+      }));
       return;
     }
     this.pending++;
