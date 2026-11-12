@@ -1,5 +1,42 @@
 # Native Codex validation — 2026-11-03
 
+## Child command-output notification bursts — 2026-11-12
+
+Two inspected incidents reported `NATIVE_CODEX_EVENT_BACKLOG_LIMIT` with reason
+`count`, 1024 pending notifications and only 263764 / 305939 serialized bytes.
+The corresponding official process logs recorded hundreds of child command-output
+notifications per second. This is evidence of local queue-count exhaustion;
+neither the 32 MiB byte limit nor a process heap crash was observed for those
+failures. No original conversation was replayed.
+
+An isolated official Codex process with local deterministic Responses reproduced
+the failure on `97e89627`: a real child command emitted 2600 lines (31200 bytes)
+behind a deliberately blocked consumer, exhausting 1024 entries / 238291 bytes.
+The fixture used dummy credentials, a separate Codex home/workspace and three
+local HTTP requests, without paid inference or changes to the running client.
+The fixed adapter received all 2600 real command-output deltas, retained exact
+4096-character running tails and byte/line totals, and produced final output with
+the expected SHA256. A separate official-binary run cancelled after more than
+1024 output deltas with `AbortError`, without a backlog failure or input replay.
+Wire counting instrumentation was confined to the temporary fixture bundle;
+official TRACE history can be pruned and is not a complete event counter.
+External evidence: `child-burst-1112-5jEw57/report.json`,
+`child-burst-1112-BJrmOa/report.json` and
+`child-burst-1112-aHNvnw/report.json` in the local validation directory.
+
+Focused adapter regressions passed **205/205**, covering exact UTF-8 JSON and
+surrogate accounting, 16 KiB batch limits, immutable active entries, startup and
+blocked child output, lifecycle/request/filtered-notification barriers,
+question/periodic-observation ordering, cancellation and genuine count/byte
+overflow. Core executor and isolated 384 MiB heap regressions passed **109/109**.
+Root and CLI typechecks passed (34/34 CLI tasks). Root lint passed with 83 warnings
+and no errors. Full CLI lint reported one existing `max-lines` error in unchanged
+`bootstrap/src/zcode-protocol-v4/cold-event-merge.ts` (809 lines), 75 warnings and
+five admitted upstream diagnostics. Its working-tree blob equals `97e89627`;
+this check is reported as failed, without changing unrelated code or policy.
+The final architecture check reported zero violations. Focused adapter lint
+reported no errors and five existing warnings in the pre-existing test file.
+
 ## Preview 4 package publication — 2026-11-05
 
 Release `v3.17.1-codex.4` packages immutable source `51592364927bae80336110458523a984820df2b7`. Windows x64 was freshly rebuilt through the complete standard `pnpm bundle:desktop -- --os win --arch x64` entry with production backend and Preview identity. The final invocation exited 0, including runtime dependencies, native resources and installer-size gates. A prior foreground invocation was interrupted before NSIS completion and is not counted as a successful package. The complete published NSIS EXE is 198,651,284 bytes; SHA256 is `587624ee92dc5f5c12951460c88265902c2f04dc63f69645102060174ff03aee`, matching the GitHub Release asset digest and `SHA256SUMS-win-x64.txt`.

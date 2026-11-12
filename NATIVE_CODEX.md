@@ -111,3 +111,19 @@ Regression evidence: native adapter transport and cancellation, Core persistence
 desktop continuous/Web replay projection parity, and Chromium rendering at mobile and
 desktop widths in both languages/themes. Required type/lint/architecture checks and
 isolated packaged-runtime acceptance are recorded with the local installation report.
+
+## 2026-11-12: small child-output bursts
+
+Two inspected failures exhausted the 1024-entry native notification queue while
+retaining only 263764 and 305939 bytes. Hundreds of small child command-output
+notifications arrived per second behind a slow consumer. These records establish
+a local queue-count limit, rather than a provider error or a confirmed heap crash.
+
+The adapter combines consecutive, unstarted deltas for the same text or child
+command/file item into batches of at most 16 KiB. It preserves characters and
+ordering, accounts for exact serialized UTF-8 bytes, and seals batches at
+intervening notifications or serialized operations. Active handlers, lifecycle
+events and requests retain their existing order. The 1024-entry/32 MiB limits and
+no-input-replay behavior remain in force. This covers valid output bursts in
+addition to the earlier filtering of unused reasoning notifications; it does not
+establish that every memory failure or interrupted response has the same cause.

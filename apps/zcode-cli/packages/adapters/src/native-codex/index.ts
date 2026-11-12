@@ -223,7 +223,6 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     try { return await this.run(input, workspace, directory, configOverrides, resolvedModel, userInput, autoSubagents, resources, lock); }
     finally { await lock.release(); }
   }
-
   private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, autoSubagents: boolean, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
     let connection: CodexConnection | undefined;
     const permission = nativePermission(input.permission);
@@ -251,8 +250,10 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     // Handshake/storage errors can precede awaiting turn completion.
     void done.catch(() => {});
     const fail = (error: Error) => { if (!finished) { finished = true; questionController.abort(error); reject(error); connection?.close(error); } };
-    const serialize = (operation: () => Promise<void>) => {
-      sequence = sequence.then(operation);
+    const serialize = (operation: () => Promise<void>, notification?: PendingNativeNotification) => {
+      // 问题答复和 rollout 观察也进入同一序列，不能把后到的 delta 合并到它们之前。
+      if (!notification) notificationBudget.seal();
+      sequence = sequence.then(() => { if (notification) notificationBudget.start(notification); return operation(); });
       void sequence.catch(error => fail(error instanceof Error ? error : new Error("Native event delivery failed.")));
       return sequence;
     };
@@ -277,11 +278,12 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     const observationTimer = setInterval(() => {
       if (finished || input.signal.aborted || observationQueued || !children.running) return;
       observationQueued = true;
-      sequence = sequence.then(async () => {
-        if (finished || input.signal.aborted) return;
-        for (const child of children.children.values()) if (child.status === "running") await readChild(child.agentId);
-      }).finally(() => { observationQueued = false; });
-      void sequence.catch(error => fail(error instanceof Error ? error : new Error("Native child observation failed")));
+      void serialize(async () => {
+        try {
+          if (finished || input.signal.aborted) return;
+          for (const child of children.children.values()) if (child.status === "running") await readChild(child.agentId);
+        } finally { observationQueued = false; }
+      });
     }, nativeChildObservationIntervalMs);
     observationTimer.unref?.();
     const finishIfIdle = () => {
@@ -458,17 +460,15 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       void serialize(async () => {
         try { await handle(entry.message); }
         finally { notificationBudget.release(entry); }
-      });
+      }, entry);
     };
     const admitNotification = (message: RpcMessage) => {
-      // reasoning/telemetry 等此前先计费再忽略；不足 0.4 MiB 的摘要突发也会误撞 1024 条限额。
-      // 在同一队列前按消费形状过滤；保留所有 RPC、child/工具事实及原有溢出保护。
+      // 未消费的摘要曾误撞条数限额；按消费形状过滤，仍保留 RPC、child/工具事实及原有保护。
       if (finished) return;
       const delivery = nativeNotificationForDelivery(message, threadId);
-      if (!delivery) return;
+      if (!delivery) { notificationBudget.seal(); return; }
       const entry = notificationBudget.reserve(delivery, fail);
-      if (!entry) return;
-      if (starting) buffered.push(entry); else enqueue(entry);
+      if (entry) { if (starting) buffered.push(entry); else enqueue(entry); }
     };
     const onAbort = () => {
       questionController.abort(abortError());

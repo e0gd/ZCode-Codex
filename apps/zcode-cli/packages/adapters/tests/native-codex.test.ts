@@ -184,7 +184,7 @@ describe("native notification backlog", () => {
       if (message.method !== "turn/start") return false;
       const count = kind === "count" ? 1025 : 17;
       const delta = kind === "bytes" ? "x".repeat(2 * 1024 * 1024) : "x";
-      for (let index = 0; index < count; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "reply", delta } });
+      for (let index = 0; index < count; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: `reply-${index}`, delta } });
       emit({ id: message.id, result: { turn: { id: "turn-1" } } });
       emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
       return true;
@@ -202,7 +202,7 @@ describe("native notification backlog", () => {
     const remote = server((message, emit) => {
       if (message.method !== "turn/start") return false;
       emit({ id: message.id, result: { turn: { id: "turn-1" } } });
-      flood = () => { for (let index = 0; index < 1025; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "message", delta: "x" } }); };
+      flood = () => { for (let index = 0; index < 1025; index++) emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: `message-${index}`, delta: "x" } }); };
       setImmediate(() => emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "message", delta: "hello" } }));
       return true;
     });
@@ -253,6 +253,184 @@ describe("native notification backlog", () => {
     expect(events[0]).toEqual(waitingEvent);
     expect(JSON.stringify(events)).not.toContain("private-reasoning");
     expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
+  });
+});
+
+describe("native pending delta delivery", () => {
+  const childParams = { threadId: "child-1", turnId: "child-turn" };
+  const spawn = { type: "subAgentActivity", kind: "started", id: "spawn", agentThreadId: "child-1", prompt: "Inspect" };
+  const childStart = (emit: (message: Message) => void) => {
+    emit({ method: "item/completed", params: { ...activeParams, item: spawn } });
+    emit({ method: "turn/started", params: { threadId: "child-1", turn: { id: "child-turn" } } });
+  };
+  const finish = (emit: (message: Message) => void) => {
+    emit({ method: "turn/completed", params: { threadId: "child-1", turn: { id: "child-turn", status: "completed" } } });
+    emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+  };
+
+  it.each([
+    ["commandExecution", false], ["commandExecution", true], ["fileChange", false], ["fileChange", true],
+  ] as const)("preserves a child %s burst, running totals/tail and complete final output (blocked: %s)", async (kind, blocked) => {
+    const deltas = Array.from({ length: 4000 }, (_, index) => index % 2 ? "\ude00你\"\\payload\n" : "\ud83d");
+    const output = deltas.join("");
+    const item = { id: "child-tool", type: kind, command: "fixture", changes: [] };
+    let flood!: () => void;
+    const remote = server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      flood = () => {
+        childStart(emit);
+        emit({ method: "item/started", params: { ...childParams, item } });
+        for (const delta of deltas) emit({ method: `item/${kind}/outputDelta`, params: { ...childParams, itemId: item.id, delta } });
+        emit({ method: "item/completed", params: { ...childParams, item: { ...item, status: "completed", aggregatedOutput: output, exitCode: 0 } } });
+        finish(emit);
+      };
+      if (!blocked) flood();
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      if (blocked) setImmediate(() => emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "hold", delta: "hold" } }));
+      return true;
+    });
+    const events: NativeTurnEvent[] = [];
+    const { executor } = await fixture();
+    await expect(executor.execute(input({ onEvent: async event => {
+      events.push(event);
+      if (blocked && event.type === "textStarted") { flood(); await new Promise<void>(resolve => setImmediate(resolve)); }
+    } }))).resolves.toMatchObject({ threadId: "thread-1" });
+    const tools = events.filter(event => event.type === "subagentUpdated").flatMap(event => event.items)
+      .filter(item => item.type === "tool" && item.id === "child-tool");
+    const running = tools.filter(item => !item.completed);
+    expect(running.length).toBeGreaterThan(1);
+    expect(running.length).toBeLessThan(10);
+    expect(running.every(item => item.output.length <= 4096)).toBe(true);
+    expect(running.at(-1)).toMatchObject({ output: output.slice(-4096), outputBytes: Buffer.byteLength(output), outputLines: output.split("\n").length });
+    expect(tools.at(-1)).toMatchObject({ output, completed: true, failed: false });
+    if (kind === "commandExecution") for (const tool of tools) expect(tool.input).not.toHaveProperty("aggregatedOutput");
+    expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
+  });
+
+  it("keeps a filtered notification between two otherwise combinable deltas", async () => {
+    server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "reply", delta: "before" } });
+      emit({ method: "item/reasoning/summaryTextDelta", params: { ...activeParams, itemId: "reason", delta: "unused" } });
+      emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "reply", delta: "after" } });
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+      return true;
+    });
+    const { executor } = await fixture(); const request = input();
+    await expect(executor.execute(request)).resolves.toMatchObject({ text: "beforeafter" });
+    expect(vi.mocked(request.onEvent).mock.calls.map(([event]) => event).filter(event => event.type === "textDelta").map(event => event.delta)).toEqual(["before", "after"]);
+  });
+
+  it("keeps a child reverse request between consecutive output deltas without granting permission", async () => {
+    const order: string[] = [];
+    const remote = server((message, emit) => {
+      if (message.id === "child-request") { order.push("request-rejected"); return true; }
+      if (message.method !== "turn/start") return false;
+      childStart(emit);
+      emit({ method: "item/started", params: { ...childParams, item: { id: "tool", type: "commandExecution", command: "fixture" } } });
+      emit({ method: "item/commandExecution/outputDelta", params: { ...childParams, itemId: "tool", delta: "before" } });
+      emit({ id: "child-request", method: "item/commandExecution/requestApproval", params: { ...childParams, itemId: "tool" } });
+      emit({ method: "item/commandExecution/outputDelta", params: { ...childParams, itemId: "tool", delta: "after" } });
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      finish(emit);
+      return true;
+    });
+    const { executor } = await fixture();
+    const request = input({ onEvent: async event => {
+      if (event.type !== "subagentUpdated" || event.status !== "running") return;
+      const tool = event.items.find(item => item.type === "tool" && item.id === "tool");
+      if (tool?.type === "tool" && tool.output) order.push(tool.output);
+    } });
+    await executor.execute(request);
+    expect(order).toEqual(["before", "request-rejected", "beforeafter"]);
+    expect(remote.calls.find(call => call.id === "child-request")?.result).toEqual({ decision: "decline" });
+    expect(request.requestApproval).not.toHaveBeenCalled();
+  });
+
+  it("keeps an answered question operation between pending text deltas", async () => {
+    let send!: (message: Message) => void;
+    const remote = server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      send = emit;
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      emit({ id: "question-rpc", method: "item/tool/requestUserInput", params: { ...activeParams, itemId: "question", questions: [{ id: "choose", header: "Host", question: "Choose?", options: null }] } });
+      return true;
+    });
+    const answer = Promise.withResolvers<Record<string, string>>();
+    const gate = Promise.withResolvers<void>(); const blocked = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const { executor } = await fixture();
+    const request = input({ requestUserInput: vi.fn(() => answer.promise), onEvent: async event => {
+      if (event.type === "textStarted") { blocked.resolve(); await gate.promise; }
+      if (event.type === "textDelta") order.push(event.delta);
+      if (event.type === "toolCompleted") order.push("answer");
+    } });
+    const pending = executor.execute(request);
+    await vi.waitFor(() => expect(request.requestUserInput).toHaveBeenCalledOnce());
+    send({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "text", delta: "hold" } });
+    await blocked.promise;
+    send({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "text", delta: "before" } });
+    answer.resolve({ "Choose?": "One" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    send({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "text", delta: "after" } });
+    send({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+    gate.resolve();
+    await pending;
+    expect(order).toEqual(["hold", "before", "answer", "after"]);
+    expect(remote.calls.find(call => call.id === "question-rpc")?.result).toEqual({ answers: { choose: { answers: ["One"] } } });
+    expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
+  });
+
+  it("seals pending deltas when the periodic child observation joins the sequence", async () => {
+    const interval = vi.spyOn(globalThis, "setInterval");
+    const gate = Promise.withResolvers<void>(); const blocked = Promise.withResolvers<void>();
+    const order: string[] = [];
+    let send!: (message: Message) => void;
+    server((message, emit) => {
+      if (message.method === "thread/read" && message.params?.threadId === "child-1") order.push("observe");
+      if (message.method !== "turn/start") return false;
+      send = emit;
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      childStart(emit);
+      emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "text", delta: "hold" } });
+      return true;
+    });
+    const { executor } = await fixture();
+    const pending = executor.execute(input({ onEvent: async event => {
+      if (event.type === "textStarted") { blocked.resolve(); await gate.promise; }
+      if (event.type === "textDelta") order.push(event.delta);
+    } }));
+    try {
+      await blocked.promise;
+      send({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "text", delta: "before" } });
+      const tick = interval.mock.calls.find(([, delay]) => delay === 250)?.[0];
+      if (typeof tick !== "function") throw new Error("Missing native observation interval");
+      tick();
+      send({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "text", delta: "after" } });
+      finish(send); gate.resolve();
+      await pending;
+      expect(order.slice(0, 4)).toEqual(["hold", "before", "observe", "after"]);
+    } finally { gate.resolve(); interval.mockRestore(); }
+  });
+
+  it("interrupts after a combined output burst without replaying the input", async () => {
+    const controller = new AbortController();
+    const remote = server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      childStart(emit);
+      emit({ method: "item/started", params: { ...childParams, item: { id: "tool", type: "commandExecution", command: "fixture" } } });
+      for (let index = 0; index < 4000; index++) emit({ method: "item/commandExecution/outputDelta", params: { ...childParams, itemId: "tool", delta: "line\n" } });
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      return true;
+    });
+    const { executor } = await fixture();
+    await expect(executor.execute(input({ signal: controller.signal, onEvent: async event => {
+      if (event.type === "subagentUpdated" && event.items.some(item => item.type === "tool" && item.output)) controller.abort();
+    } }))).rejects.toMatchObject({ name: "AbortError" });
+    expect(remote.calls.filter(call => call.method === "turn/start")).toHaveLength(1);
+    expect(remote.calls.filter(call => call.method === "turn/interrupt").map(call => call.params?.threadId).sort()).toEqual(["child-1", "thread-1"]);
+    expect(remote.children[0]!.kill).toHaveBeenCalled();
   });
 });
 

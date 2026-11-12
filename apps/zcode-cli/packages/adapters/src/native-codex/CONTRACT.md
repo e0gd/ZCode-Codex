@@ -58,6 +58,14 @@ reconnection. The active handler counts until settled. Overflow reports
 `NATIVE_CODEX_EVENT_BACKLOG_LIMIT`, closes the native process connection and keeps
 dispatch receipts; no input is replayed and no queued fact is silently discarded.
 
+Only contiguous, unstarted tail deltas (agent text or child command/file output)
+with exact matching method/thread/turn/item identity and four string fields may
+combine into a maximum 16 KiB UTF-8 JSON notification. Exact bytes, including
+escaping and surrogate joins, remain charged. Every intervening notification or
+serialized question/child-observation operation seals the tail; the active entry
+is immutable. RPC acknowledgements remain independent and all lifecycle, reverse
+requests and terminal facts keep their existing order and count/byte protection.
+
 Admission filters unconsumed reasoning, legacy mirrors, telemetry and parent command
 output deltas before queue reservation. All server RPC requests and supported
 parent/child facts retain the existing delivery path and ownership checks. Child

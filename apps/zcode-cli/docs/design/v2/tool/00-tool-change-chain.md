@@ -1,5 +1,12 @@
 # Tool Change Chain Spec
 
+Native notification admission combines only exact matching, contiguous unstarted
+text/child-output deltas into bounded 16 KiB batches, before the same Core and
+desktop/Web projection. Active items, question/observation operations and all
+intervening notification/RPC facts are ordering barriers. Final output, permission,
+1024-entry/32 MiB protection and no-input-replay rules remain intact. See the
+native executor spec's 2026-11-12 burst regression acceptance.
+
 Native dispatch/retry observations -> typed native port -> Core persisted
 NativeExecutionStatus -> ProductProjection's optional nativeExecutionStatus ->
 existing desktop/Web loading slot. Genuine tool/text/compact progress and turn

@@ -17,6 +17,30 @@ turn snapshots and ordinary ZCode behavior.
 
 Native notification admission is bounded per executor turn, including notifications buffered before turn/start responds and across provider-alias reconnections. At most 1024 pending notifications and 32 MiB of UTF-8 JSON notification data may await serial delivery; the in-flight handler counts until it settles. Exceeding either bound fails the turn with NATIVE_CODEX_EVENT_BACKLOG_LIMIT, closes the native connection and preserves dispatch receipts. It never silently drops events or replays the input. This protects against a confirmed unbounded notification queue; it does not establish that queue growth caused the reported 2026-11-04 heap crash.
 
+Pending continuous text and child command/file-output deltas may be combined only
+at the serialized queue's unstarted tail, with identical method, threadId, turnId
+and itemId and the exact four-field string payload. Each combined notification
+is at most 16 KiB of UTF-8 JSON, with exact byte accounting including escaping
+and split surrogate pairs. Combining preserves all characters and their order;
+it does not mutate active handlers or truncate official output. Any intervening
+notification, RPC request, question delivery or child-observation operation seals
+the tail. RPC acknowledgements remain independent of notification delivery. The
+1024-entry and 32 MiB limits still apply to retained work, including active work;
+distinct items, lifecycle facts, requests and terminal events are never combined.
+This addresses the 2026-11-12 child output bursts that exhausted 1024 entries
+while holding only 263764 / 305939 bytes. Acceptance covers blocked consumers,
+startup buffering, child running output tails and totals, exact final output,
+operation barriers, cancellation, and true count/byte overflow without replay.
+
+```text
+official stdout -> adapter admission (single budget owner)
+  -> append to matching unstarted tail, bounded to 16 KiB
+  -> same serial handler -> Core persistence
+  -> desktop continuous / Web replayable projection
+intervening notification / serialized operation -> seal tail
+RPC acknowledgement -> direct pending-request resolution
+```
+
 This CLI integration selects the execution engine for each session from its owning project's immutable setting, defaulting to ZCode. The official Codex app-server owns its complete model/tool loop for Codex projects. ZCode retains its existing command admission, foreground cancellation, session persistence and desktop/mobile event projection. See the [project engine specification](../../../../../docs/specs/project-execution-engine.md) and [cross-host execution contract](../../../../../docs/runtime-tools/native-codex-executor.md) for ownership, crash reconciliation and acceptance requirements.
 
 ## Native process lock recovery (2026-11-04)

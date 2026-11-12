@@ -58,14 +58,51 @@ export class NativeCodexRpcError extends Error {
 export interface PendingNativeNotification { message: RpcMessage; bytes: number }
 const nativeNotificationMaxPending = 1024;
 const nativeNotificationMaxPendingBytes = 32 * 1024 * 1024;
+const nativeNotificationMaxBatchBytes = 16 * 1024;
+const nativeDeltaMethods = new Set(["item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta"]);
+type NativeDelta = { threadId: string; turnId: string; itemId: string; delta: string };
+function nativeDelta(message: RpcMessage): NativeDelta | undefined {
+  if (message.id !== undefined || !nativeDeltaMethods.has(message.method)) return;
+  const p = message.params;
+  if (Object.keys(p).length === 4 && typeof p.threadId === "string" && typeof p.turnId === "string"
+    && typeof p.itemId === "string" && typeof p.delta === "string") return p as NativeDelta;
+}
 
 /** 启动缓冲和实时 Promise 链共用预算；单帧上限无法限制慢消费者前的累计驻留。 */
 export class NativeNotificationBudget {
   private pending = 0;
   private pendingBytes = 0;
+  private tail?: PendingNativeNotification;
+
+  seal(): void { this.tail = undefined; }
+
+  start(entry: PendingNativeNotification): void {
+    if (this.tail === entry) this.seal();
+  }
 
   reserve(message: RpcMessage, onOverflow: (error: Error) => void): PendingNativeNotification | undefined {
     const bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
+    const delta = nativeDelta(message);
+    const tail = this.tail;
+    const previous = tail && nativeDelta(tail.message);
+    // 小块 child 输出曾在不足 0.4 MiB 时耗尽 1024 条预算。只合并未开始的连续尾项，
+    // 不能改调用方 wire 对象或 active handler；完整 JSON 重算字节以包含转义及代理对拼接。
+    if (tail && previous && delta && tail.message.method === message.method
+      && previous.threadId === delta.threadId && previous.turnId === delta.turnId && previous.itemId === delta.itemId
+      && previous.delta.length + delta.delta.length <= nativeNotificationMaxBatchBytes) {
+      const combined = { ...tail.message, params: { ...previous, delta: previous.delta + delta.delta } };
+      const combinedBytes = Buffer.byteLength(JSON.stringify(combined), "utf8");
+      if (combinedBytes <= nativeNotificationMaxBatchBytes) {
+        const increase = combinedBytes - tail.bytes;
+        if (this.pendingBytes + increase <= nativeNotificationMaxPendingBytes) {
+          this.pendingBytes += increase;
+          tail.message = combined;
+          tail.bytes = combinedBytes;
+          return;
+        }
+      }
+    }
+    this.seal();
     if (this.pending >= nativeNotificationMaxPending || this.pendingBytes + bytes > nativeNotificationMaxPendingBytes) {
       onOverflow(Object.assign(new Error("Codex event delivery exceeded its memory budget. Inspect the thread before continuing; the input was not replayed."), {
         code: "NATIVE_CODEX_EVENT_BACKLOG_LIMIT",
@@ -75,10 +112,13 @@ export class NativeNotificationBudget {
     }
     this.pending++;
     this.pendingBytes += bytes;
-    return { message, bytes };
+    const entry = { message, bytes };
+    if (delta && bytes <= nativeNotificationMaxBatchBytes) this.tail = entry;
+    return entry;
   }
 
   release(entry: PendingNativeNotification): void {
+    this.start(entry);
     this.pending--;
     this.pendingBytes -= entry.bytes;
   }
