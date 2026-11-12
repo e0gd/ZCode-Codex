@@ -127,3 +127,10 @@ events and requests retain their existing order. The 1024-entry/32 MiB limits an
 no-input-replay behavior remain in force. This covers valid output bursts in
 addition to the earlier filtering of unused reasoning notifications; it does not
 establish that every memory failure or interrupted response has the same cause.
+
+The local CLI patch `42563e27` passed 205 adapter and 109 Core regressions and
+isolated official-binary packaged acceptance. The existing native launcher
+selects it after a complete desktop exit and relaunch; the current session is
+preserved. Published installers are unchanged. See the [validation record](docs/testing/native-codex-validation.md#child-command-output-notification-bursts--2026-11-12)
+for the existing CLI lint failure and the unexplained initial live-display
+timeout, alongside successful completion, cancellation and cold-recovery checks.

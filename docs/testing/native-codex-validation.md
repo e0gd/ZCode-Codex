@@ -37,6 +37,33 @@ this check is reported as failed, without changing unrelated code or policy.
 The final architecture check reported zero violations. Focused adapter lint
 reported no errors and five existing warnings in the pre-existing test file.
 
+The staged production CLI from `42563e27` passed official-binary loopback checks
+through the packaged Electron runtime. The burst check observed more than 1024
+native output deltas, live child output before completion, equal desktop/Web tool
+rows, exact ordered 54600-byte final output, and duplicate-free cold restoration
+without inference. Cold comparison excludes reconstructed timestamps and
+lifecycle-only input metadata; stable tool identity, name, state, command/code
+and full output are verified. Separate tool-only child completion/cancellation
+checks and the 1600-reasoning-delta regression passed with the same CLI hash.
+These checks do not cover a physical GUI, public relay or paid provider.
+
+An initial tool-only child check timed out once; its first executed tool was
+already persisted within about one second. The old-version control and subsequent
+candidate completion and concurrent cancellation checks passed. No production
+code changed between those candidate runs. The initial live-display timeout
+remains unexplained and is not claimed fixed by this queue change. The failed
+fixture and diagnostic records are preserved alongside the successful reports.
+
+Local activation now selects `versions/child-burst-1112-42563e27` on the next
+complete desktop exit and relaunch. The current desktop and shared CLI were not
+restarted, no original input was replayed and the previous version is preserved.
+CLI SHA256: `c6731d1867761d9004a35731246469aa780566799fad76e9333b0c7694bf9b49`.
+The desktop archive and native EXE launcher retain their prior hashes and the
+existing data path. Evidence outside Git: `child-burst-1112-install-42563e27`,
+`packaged-child-burst-1112-vs8EAg`, `child-tool-live-runtime-o9Dajd`,
+`child-tool-live-runtime-tLVsEZ`, `event-admission-runtime-62ksMS` and the failed
+`child-tool-live-runtime-N7IMgK`. GitHub installers were not replaced.
+
 ## Preview 4 package publication — 2026-11-05
 
 Release `v3.17.1-codex.4` packages immutable source `51592364927bae80336110458523a984820df2b7`. Windows x64 was freshly rebuilt through the complete standard `pnpm bundle:desktop -- --os win --arch x64` entry with production backend and Preview identity. The final invocation exited 0, including runtime dependencies, native resources and installer-size gates. A prior foreground invocation was interrupted before NSIS completion and is not counted as a successful package. The complete published NSIS EXE is 198,651,284 bytes; SHA256 is `587624ee92dc5f5c12951460c88265902c2f04dc63f69645102060174ff03aee`, matching the GitHub Release asset digest and `SHA256SUMS-win-x64.txt`.
