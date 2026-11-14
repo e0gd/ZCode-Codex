@@ -286,7 +286,45 @@ Regression coverage must include exact versus sibling/case-normalized paths, mis
 
 Desktop and Web/mobile submissions share the existing CommandInbox admission and attachment resolver. Core persists the user message and its file parts before native execution, then passes the resolved provider-neutral attachment content blocks to NativeTurnExecutor. It must not pass browser file paths, artifact URIs, or raw upload handles as native localImage paths. Inline, local-file and uploaded artifact images all use the same resolver, including its resize, size limits and recoverable storage.
 
-The native adapter converts resolved image data URLs to Codex `turn/start` image inputs (`type: "image", url: dataUrl`). Text attachments and resource links become explicit text inputs; unsupported file/video media and failed image resolution fail explicitly before spawning Codex or changing a thread. Images never enter logs or get replaced with filename-only placeholders. Existing thread mapping, permission snapshot, cancellation, and continuous versus replayable event delivery stay unchanged. A restored session resumes its original Codex thread, which owns prior multimodal context.
+The native adapter converts resolved image data URLs to Codex `turn/start` image inputs (`type: "image", url: dataUrl`). Text attachments and resource links become explicit text inputs; unsupported generic files and failed media validation fail explicitly before spawning Codex or changing a thread. Images never enter logs or get replaced with filename-only placeholders. Existing thread mapping, permission snapshot, cancellation, and continuous versus replayable event delivery stay unchanged. A restored session resumes its original Codex thread, which owns prior multimodal context.
+
+### Original video files for native tools
+
+Official Codex 0.166.0 rejects `video`, `localVideo`, `file` and `input_video`
+UserInput variants before model dispatch. A video data URL in `image` is omitted
+by Codex; a bare `mention` does not expose its file path to the model. This is a
+version-specific app-server boundary, not a claim about every Codex desktop
+client or the selected ZCode provider's video capability.
+
+For this interface, resolved video bytes are passed as original local files for
+native tools. Core still owns upload validation, persistence and input admission.
+The adapter validates supported video MIME, matching base64 data URL, nonempty
+strict base64 and the shared 30 MiB per-file limit before resource discovery or
+native spawn. Under the existing session process lock it writes bytes in bounded
+chunks to a private, canonical `attachments` directory inside that session's
+managed state, with generated filenames and MIME-derived extensions. Source URI,
+browser path and filename are not trusted as filesystem destinations.
+
+The turn receives explicit text identifying the executing-computer path, media
+type and size, and explaining that tools must inspect the original file. It must
+not claim this is inline model video input or claim the model has viewed it.
+Neither video base64 nor model/provider bypass requests enter native RPC or logs.
+There is no automatic transcoder installation, frame extraction, network upload
+or permission broadening. Existing native tool approvals govern file analysis.
+Completed files remain available for subsequent turns and cold thread recovery;
+incomplete writes are removed on failure/cancellation before native dispatch.
+
+```text
+desktop / Web video → Core attachment resolver → native adapter + session lock
+                                             → original private local file
+                                             → turn/start text path → native tools
+```
+
+Acceptance covers exact bytes, ordering with images/text, new/resumed threads,
+Web artifact-source independence, persistent paths, size/base64/MIME rejection,
+cancellation and refusing a redirected attachment directory. A localhost official
+binary fixture must observe a real native tool reading the file. Synthetic model
+responses establish transport/tool access, not visual understanding of a video.
 
 Regression evidence must cover text plus image and image-only turns, several images in order, uploaded artifact and local-image resolution, invalid/unsupported media rejection, persisted user file parts, and image delivery on the resumed native thread. Real runtime acceptance must inspect the Responses image payload through the official Codex binary with a local fixture; no paid inference is necessary.
 

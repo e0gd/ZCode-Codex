@@ -1,5 +1,14 @@
 # Native Codex adapter
 
+Resolved video blocks use an explicit local-file text reference, not an invented
+native video/image input. The adapter validates MIME/base64/30 MiB before native
+execution, then writes original bytes in bounded chunks inside the canonical
+session-state attachments directory under its process lock. Core retains upload
+and transcript ownership; native tools retain their existing approval policy.
+Completed files survive continuation, and partial writes are removed on failure.
+Source/browser paths are never filesystem destinations. This transport does not
+establish direct model video understanding or desktop-client feature parity.
+
 `NativeCodexTurnPreferences` supplies optional `codexAutoSubagentsEnabled` and
 `codexPrompt` from one executing-Host read per turn. `resolveTurnPreferences`
 replaces the boolean-only collaboration resolver. Prompt text is bounded by the

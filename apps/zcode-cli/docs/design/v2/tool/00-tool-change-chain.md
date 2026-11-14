@@ -1,5 +1,12 @@
 # Tool Change Chain Spec
 
+Resolved video upload → Core persistence → native adapter validation and original
+file materialization under the session lock → explicit turn/start text path →
+native tools with existing approvals. Codex 0.166.0 has no inline video input;
+do not substitute an image or claim visual understanding. Bounded writes preserve
+the original bytes, retain completed files for continuation and remove incomplete
+files before dispatch. Desktop and Web/mobile share this executing-Host path.
+
 Codex integration prompt -> existing Host AppSettings/save path -> one per-turn
 runtime-preferences snapshot -> native adapter application context -> official
 loop. Empty values restore native prompt behavior for subsequent turns; custom

@@ -7,7 +7,8 @@ import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, 
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
 import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
-import { ASK_USER_QUESTION_TOOL_NAME, detectImageMediaType, normalizeImageMediaType, parseImageDataUrl, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { admitNativeCodexInput, materializeNativeCodexInput } from "./attachments.js";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
 import { NativeChildTranscriptReader } from "./child-transcript.js";
 import { generateNativeCodexTitle } from "./title.js";
@@ -85,25 +86,6 @@ function nativeTurnError(value: unknown, fallbackMessage: string, source: "error
     nativeErrorSource: source, nativeErrorInherited: false,
     ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
   });
-}
-
-function nativeUserInput(input: ExecuteInput): Array<Record<string, unknown>> {
-  const items: Array<Record<string, unknown>> = [];
-  const appendText = (text: string) => { if (text) items.push({ type: "text", text, text_elements: [] }); };
-  appendText(input.text);
-  for (const block of input.attachments ?? []) {
-    if (block.type === "image") {
-      // Web 上传已由 Core 从 artifact 解析；原生协议只接收图像字节，不能把 URI 或远端路径交给 localImage。
-      const parsed = parseImageDataUrl(block.dataUrl);
-      if (!parsed || parsed.mediaType !== normalizeImageMediaType(block.mediaType) || detectImageMediaType(parsed.data) !== parsed.mediaType) {
-        throw new Error("Native Codex image attachment must contain valid image data matching its media type.");
-      }
-      items.push({ type: "image", url: parsed.dataUrl, ...(block.detail ? { detail: block.detail } : {}) });
-    } else if (block.type === "text") appendText(block.text);
-    else if (block.type === "resource_link") appendText(block.uri);
-    else throw new Error(`Native Codex does not support ${block.type} attachments. Attach an image or a text file instead.`);
-  }
-  return items;
 }
 
 /** Convert already-authorized registry facts, never submission-supplied provider configuration. */
@@ -194,7 +176,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     const sampling = this.titleSampling;
     if (sampling) { sampling.controller.abort(); await sampling.settled.catch(() => {}); }
     input.signal.throwIfAborted();
-    const userInput = nativeUserInput(input);
+    const admittedInput = admitNativeCodexInput(input);
     const turnPreferences = admitNativeCodexTurnPreferences(await this.options.resolveTurnPreferences?.());
     const resourceSnapshot = await this.options.resolveResources?.(input.canonicalInput ?? input.text);
     const resources = await prepareNativeCodexResources(resourceSnapshot, this.options);
@@ -221,7 +203,10 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     const directory = join(canonicalState, hash(pathKey(workspace)), hash(input.sessionId));
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const lock = await acquireNativeProcessLock(directory);
-    try { return await this.run(input, workspace, directory, configOverrides, resolvedModel, userInput, turnPreferences, resources, lock); }
+    try {
+      const userInput = await materializeNativeCodexInput(admittedInput, directory, input.signal);
+      return await this.run(input, workspace, directory, configOverrides, resolvedModel, userInput, turnPreferences, resources, lock);
+    }
     finally { await lock.release(); }
   }
   private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, turnPreferences: Readonly<NativeCodexTurnPreferences>, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {

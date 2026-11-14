@@ -1,5 +1,30 @@
 # Native Codex validation — 2026-11-03
 
+## Original video file attachment transport — 2026-11-14
+
+An isolated official Codex 0.166.0 probe rejected `video`, `localVideo`, `file`
+and `input_video` with RPC -32600 and zero model requests. An image containing
+a video data URL became a fixed omitted-image notice; a bare mention omitted
+the path. Explicit text preserved the original file path. A synthetic native
+tool round-trip read a temporary 24-byte header fixture and returned its exact
+SHA256. That read case used an explicit permissive sandbox; ordinary native
+approvals were not bypassed in the integration. This verifies file access,
+not video visual understanding or the Codex desktop client's upload pipeline.
+Evidence: `codex-video-probe-1114-dbIOTf/report.json` outside Git.
+
+The adapter now materializes original video bytes with bounded writes under the
+session lock and supplies a clearly labeled local-file text reference. Regression
+checks passed 222/222 for adapter, notification budgets and video storage, including
+mixed image/text/video ordering, local/Web source independence, same-thread resume,
+strict media validation, multi-chunk byte preservation, cancellation cleanup and
+refusing a redirected attachments directory. Existing V4 attachment checks passed
+30/30. Root and CLI typechecks passed; root lint has 83 existing warnings and no
+errors. Full CLI lint retains the same one unchanged line-count error and 75
+warnings documented below. Architecture reported zero violations.
+
+Packaged prompt/video acceptance and installation are recorded separately after
+building; these source checks do not establish an installed update.
+
 ## Supplemental Codex prompt — 2026-11-14
 
 Settings, Host runtime-preference transport and the native executor share one

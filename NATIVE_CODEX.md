@@ -47,6 +47,22 @@ Open **Settings → Agent capabilities → Codex integration → Codex prompt**,
 
 The limit is 16000 UTF-16 code units; NUL is rejected. Saved formatting is preserved and prompt contents are excluded from settings logs. Clearing withdraws the custom instructions for subsequent turns; it does not erase text already present in native history. The official hosted Web UI has no editor for this setting; configure the executing desktop or deploy the updated source Web UI. Published Preview 5 downloads do not contain this source change yet.
 
+## Video attachments (source and local update)
+
+Resolved video uploads are retained as original files on the executing computer
+and explicitly referenced in native text input, allowing Codex tools to inspect
+them with their existing permissions. New/resumed desktop and Web sessions share
+this path; upload source URIs never become local destinations. Files are written
+in bounded chunks, limited to 30 MiB each, and preserved for continuation.
+
+The installed official Codex 0.166.0 app-server rejects video input variants.
+Putting a video in an image input omits it, and a bare file mention does not expose
+its path to the model. These observations describe the tested interface; they do
+not establish how another Codex desktop client processes video uploads. File-tool
+access does not establish direct model video understanding. No frames are extracted,
+no transcoder is installed and no model/provider bypass is used. Preview 5 download
+attachments do not include this source change yet.
+
 ## Status and limits
 
 The Windows x64 desktop has been rebuilt, packaged as a complete portable directory and installed locally. Public `.2` packages include Windows x64, macOS arm64/x64 and Linux x64; actual macOS/Linux desktop runtime and clean-machine Windows installer behavior remain unverified. The shared desktop/Web project creation UI provides the engine selector; using an older hosted Web frontend does not pick up local desktop UI changes. Old remote servers remain compatible with default ZCode behavior and are not assumed to support Codex. Text and image inputs are supported, including uploaded Web/mobile images. Core resolves and persists attachments, then passes their image data to Codex; unreadable images and unsupported file/video attachments or interactions fail explicitly. Structured Codex questions use the existing clickable question cards, accept custom text, and wait for an explicit answer in every permission mode. A failed native turn does not fall back to the ZCode model loop.

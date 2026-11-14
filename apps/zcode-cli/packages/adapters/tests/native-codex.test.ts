@@ -1133,10 +1133,55 @@ describe("native image inputs", () => {
     { type: "image" as const, mediaType: "image/png", dataUrl: "https://example.test/private.png" },
     { type: "image" as const, mediaType: "image/jpeg", dataUrl: image.dataUrl },
     { type: "file" as const, mediaType: "application/pdf", dataUrl: "data:application/pdf;base64,JVBERg==" },
-    { type: "video" as const, mediaType: "video/mp4", dataUrl: "data:video/mp4;base64,AAAA" },
   ])("rejects invalid or unsupported media before touching a native thread: $type $mediaType", async attachment => {
     server(); const { executor } = await fixture();
     await expect(executor.execute(input({ attachments: [attachment] }))).rejects.toThrow(/Native Codex.*(image|attachment)/);
+    expect(mock.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe("native video file inputs", () => {
+  const bytes = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+  const video = { type: "video" as const, mediaType: "video/mp4", dataUrl: `data:video/mp4;base64,${bytes.toString("base64")}` };
+
+  it("gives native tools the exact original bytes for local and Web uploads on new and resumed turns", async () => {
+    const rpc = server(); const { executor, options } = await fixture();
+    const image = { type: "image" as const, mediaType: "image/png", dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII=" };
+    const paths: string[] = [];
+    for (const source of [undefined, { uri: "artifact://web-upload/ignored.mp4", name: "../../ignored.mp4", mimeType: "video/mp4" }]) {
+      await executor.execute(input({ inputId: `video-${paths.length}`, attachments: [{ ...video, source }, { type: "text", text: "after video" }, image] }));
+      const turn = rpc.calls.filter(call => call.method === "turn/start").at(-1)!;
+      const items = turn.params!.input as Array<{ type: string; text: string }>;
+      expect(items.map(item => item.type)).toEqual(["text", "text", "text", "image"]);
+      expect(items[3]).toMatchObject({ type: "image", url: image.dataUrl });
+      expect(items[0]!.text).toBe("hello");
+      expect(items[2]!.text).toBe("after video");
+      expect(items[1]!.text).toContain("not inline video");
+      expect(items[1]!.text).not.toContain("base64");
+      expect(items[1]!.text).not.toContain("artifact://");
+      const path = JSON.parse(items[1]!.text.split("\n").find(line => line.startsWith("Path: "))!.slice("Path: ".length)) as string;
+      expect(path.startsWith(join(options.codexHome, "zcode-native"))).toBe(true);
+      expect(path.endsWith(".mp4")).toBe(true);
+      expect(await readFile(path)).toEqual(bytes);
+      paths.push(path);
+    }
+    for (const path of paths) expect(await readFile(path)).toEqual(bytes);
+    expect(rpc.calls.filter(call => call.method === "thread/start")).toHaveLength(1);
+    expect(rpc.calls.filter(call => call.method === "thread/resume")).toHaveLength(1);
+  });
+
+  it.each([
+    { ...video, dataUrl: "data:video/mp4;base64," },
+    { ...video, dataUrl: "https://example.test/private.mp4" },
+    { ...video, dataUrl: "data:video/webm;base64,AAAA" },
+    { ...video, dataUrl: "data:video/mp4;base64,A!==" },
+    { ...video, dataUrl: "data:video/mp4;base64,AAA" },
+    { ...video, mediaType: "video/unknown" },
+    { ...video, mediaType: "constructor", dataUrl: "data:constructor;base64,AAAA" },
+    { ...video, dataUrl: `data:video/mp4;base64,${"A".repeat(30 * 1024 * 1024 / 3 * 4 + 4)}` },
+  ])("rejects invalid video before native spawn without exposing its body", async attachment => {
+    server(); const { executor } = await fixture();
+    await expect(executor.execute(input({ attachments: [attachment] }))).rejects.toMatchObject({ code: "NATIVE_CODEX_VIDEO_INVALID" });
     expect(mock.spawn).not.toHaveBeenCalled();
   });
 });
