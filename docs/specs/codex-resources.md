@@ -20,7 +20,11 @@ One per-turn `user-execution` runtime-preferences read supplies both
 `codexAutoSubagentsEnabled` and `codexPrompt` through
 `resolveCodexTurnPreferences` / `resolveTurnPreferences`. It replaces the old
 boolean-only collaboration resolver; it does not add a second Host read, resource
-scan, process, settings file or environment variable. The adapter validates and
+scan, process, settings file or environment variable. This counts the native-turn
+resolver only: the existing first Shell initialization independently uses the
+same `user-execution` scope once per materialized runtime. Old and new packaged
+three-turn counts both remain `[2, 1, 1]`; cold runtime initialization may add its
+own Shell read again. The adapter validates and
 copies the admitted values before dispatch. A running turn keeps its snapshot.
 The exact saved thread is resumed and each turn delivers the current supplemental
 prompt through a stable application additionalContext key `zcode-codex-prompt`.

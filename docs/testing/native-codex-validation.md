@@ -1,5 +1,44 @@
 # Native Codex validation — 2026-11-03
 
+## Local prompt/video build and activation — 2026-11-14
+
+Production CLI and desktop builds from `f88ad3c0` completed and were staged as
+`versions/codex-prompt-video-f88ad3c0`. The archive matches the new Host/renderer
+build, includes the prompt field and native-video file path, strips sourcemaps,
+and preserves 12 unpacked native dependencies and the existing native EXE launcher.
+
+Packaged Electron/CLI plus official Codex passed the five-turn prompt fixture:
+missing → formatted Unicode A → B → whitespace → empty, on one mapped thread.
+Native base instructions retained the same SHA256; project/developer/skill and
+delegation instructions stayed present, desktop/Web projections agreed and cold
+reads caused no inference. Caller-stack observation confirmed five native prompt
+resolver calls; two separate existing Shell initializations also occurred across
+startup and cold restoration. The initial fixture's scope-count failure and
+old/new controls are documented below. Evidence:
+`packaged-codex-prompt-1113-Y3s363/report.json` outside Git.
+
+The packaged video fixture uploaded 190137 bytes in three V4 chunks, then drove
+three same-thread turns, including a cold CLI restart. Native tools read the same
+generated original file each time with exact byte count and SHA256. Desktop/Web
+user rows retained the original artifact reference, filename, MIME and byte count;
+native path instructions did not replace user text or appear as new attachments.
+The provider received no video base64, cold reads caused no inference, and only
+one managed original file remained. Evidence:
+`packaged-codex-video-1114-aBOGFQ/report.json`. These synthetic fixtures establish
+transport and tool access, not playable-video perception, a physical upload UI,
+public relay behavior or paid inference.
+
+Local activation and post-activation hash checks passed. Installation metadata
+selects `f88ad3c0` for both desktop and CLI on the next complete exit and relaunch.
+The data root and native launcher are unchanged; the previous version is retained.
+All 45 previously observed installation processes were still running immediately
+after activation. No user session was restarted, lock cleared or input replayed.
+CLI SHA256: `8748fb2739b243c6556e166bf690862077e1a6b1dd1b71597726735d3c68f710`.
+Archive SHA256: `05efe26a75ed3639a7efb437c754d82cf1fed3c3ae568d7414f060d66409c178`.
+External evidence: `codex-prompt-video-install-f88ad3c0` including stage,
+aggregated runtime acceptance, activation, backup and post-activation reports.
+GitHub installers and the official hosted frontend were not updated.
+
 ## Original video file attachment transport — 2026-11-14
 
 An isolated official Codex 0.166.0 probe rejected `video`, `localVideo`, `file`
@@ -22,8 +61,20 @@ refusing a redirected attachments directory. Existing V4 attachment checks passe
 errors. Full CLI lint retains the same one unchanged line-count error and 75
 warnings documented below. Architecture reported zero violations.
 
-Packaged prompt/video acceptance and installation are recorded separately after
-building; these source checks do not establish an installed update.
+Packaged prompt/video acceptance and local installation are recorded above;
+these source checks alone do not establish an installed update.
+
+The first packaged prompt fixture failed because it asserted one total
+`user-execution` read on the first turn. A read-only external stdout observer
+classified the real caller stacks: existing Shell initialization reads once,
+and the native turn resolver reads once. Three-turn old `42563e27` and candidate
+`f88ad3c0` controls both yielded `[2, 1, 1]`, with the old collaboration resolver
+replaced at the same call site by the combined prompt/collaboration resolver.
+There is no new Host read. The fixture now distinguishes caller roles rather
+than accepting arbitrary extra requests. Reports outside Git:
+`packaged-preference-reads-1114-2CsXr9/report.json`,
+`packaged-preference-reads-1114-vNy6oC/report.json`; the initial failed fixture
+`packaged-codex-prompt-1113-CWq5G1` is preserved.
 
 ## Supplemental Codex prompt — 2026-11-14
 
@@ -49,8 +100,8 @@ reported 83 existing warnings and no errors; full CLI lint still fails on the
 unchanged 809-line `cold-event-merge.ts` (one error, 75 warnings and five admitted
 upstream line-count diagnostics). Architecture reports zero violations.
 
-Packaged installation and video attachment compatibility are separate acceptance
-steps; the above source checks do not establish either result.
+Packaged installation and video attachment compatibility are separately recorded
+above; these source checks alone do not establish either result.
 
 ## Child command-output notification bursts — 2026-11-12
 
