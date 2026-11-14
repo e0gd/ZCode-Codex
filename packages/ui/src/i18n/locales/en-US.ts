@@ -5173,8 +5173,14 @@ const enUS: Record<string, string> = {
     "Global default on this computer, for Codex only. Applies from the next turn, including Web/mobile sessions connected to this computer.",
   "settings.codex.saveFailed": "Could not save. Please try again.",
   "settings.codex.resources.title": "Codex integration",
+  "settings.codex.prompt.label": "Codex prompt",
+  "settings.codex.prompt.placeholder": "Leave blank to use native Codex instructions",
+  "settings.codex.prompt.description":
+    "Optional instructions added to native Codex instructions. Leave blank to keep the native prompt. Saved changes apply next turn to all Codex projects on this computer, including connected Web/mobile sessions.",
+  "settings.codex.prompt.length": "{count} / {max} characters",
+  "settings.codex.prompt.invalid": "Use at most {max} characters without null characters.",
   "settings.codex.resources.description":
-    "Choose the MCP and skill sources for Codex. Each can follow ZCode or use Codex configuration independently.",
+    "Set supplemental Codex instructions and choose MCP and skill sources. Each resource source can follow ZCode or use Codex configuration independently.",
   "settings.codex.resources.mcpSync": "Sync MCP with ZCode",
   "settings.codex.resources.mcpSyncDescription":
     "Choose external MCP servers for Codex. Compatible enabled servers start on; incompatible servers stay off.",

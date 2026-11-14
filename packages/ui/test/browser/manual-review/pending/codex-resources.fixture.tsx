@@ -72,6 +72,16 @@ function Fixture() {
             <button data-testid="fixture-workspace-clear" onClick={() => setWorkspace("")}>
               Clear workspace
             </button>
+            <button
+              data-testid="fixture-settings-refresh"
+              onClick={() =>
+                void fetch("/codex-resource-settings")
+                  .then((response) => response.json())
+                  .then(setSettings)
+              }
+            >
+              Refresh settings
+            </button>
             <CodexResourcesSettings
               settings={settings}
               workspacePath={workspace}

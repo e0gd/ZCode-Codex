@@ -4823,8 +4823,14 @@ const zhCN: Record<string, string> = {
     "此电脑的全局默认设置，仅影响 Codex。下一轮对话生效，连接此电脑的网页／手机会话同样适用。",
   "settings.codex.saveFailed": "保存失败，请重试。",
   "settings.codex.resources.title": "Codex 集成",
+  "settings.codex.prompt.label": "Codex 提示词",
+  "settings.codex.prompt.placeholder": "留空使用 Codex 原生提示词",
+  "settings.codex.prompt.description":
+    "选填，作为原生指令的补充。留空沿用 Codex 原生提示词。保存后从下一轮对话生效，适用于此电脑所有 Codex 项目，包括连接此电脑的网页／手机会话。",
+  "settings.codex.prompt.length": "{count} / {max} 字符",
+  "settings.codex.prompt.invalid": "提示词不能超过 {max} 字符，且不能包含空字符。",
   "settings.codex.resources.description":
-    "选择 Codex 使用的 MCP 和技能来源。MCP 与技能可分别跟随 ZCode，或使用 Codex 自己的配置。",
+    "设置 Codex 的附加提示词，以及 MCP 和技能来源。MCP 与技能可分别跟随 ZCode，或使用 Codex 自己的配置。",
   "settings.codex.resources.mcpSync": "MCP 与 ZCode 同步",
   "settings.codex.resources.mcpSyncDescription":
     "选择交给 Codex 的外部 MCP。兼容且已启用的项目默认开启，不兼容的项目自动关闭。",

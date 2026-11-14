@@ -68,14 +68,15 @@ function buildCorruptSettingsBackupPath(settingsFile: string): string {
   return `${settingsFile}.corrupt-${timestamp}`;
 }
 
-async function quarantineCorruptSettingsFile(settingsFile: string, error: unknown): Promise<void> {
+async function quarantineCorruptSettingsFile(settingsFile: string): Promise<void> {
   const backupPath = buildCorruptSettingsBackupPath(settingsFile);
   try {
     // 用户手动编辑或远端磁盘异常可能把 setting.json 写成非 JSON（例如 ":wq"）。
     // 如果只返回默认值不隔离坏文件，每次启动都会重复解析失败；这里保留备份后让后续 update 重建合法配置。
     maybeThrowInjectedFsFault({ operation: "rename", path: settingsFile });
     await rename(settingsFile, backupPath);
-    log("invalid settings json backed up:", backupPath, "error:", error);
+    // JSON.parse 的错误正文可能附带配置原文；备份路径已足以定位，不把提示词片段写入日志。
+    log("invalid settings json backed up:", backupPath);
   } catch (renameError) {
     if (
       renameError &&
@@ -124,8 +125,7 @@ async function readSettingsWithMetaAt(settingsFile: string): Promise<ReadSetting
     let rawValue: unknown;
     try {
       rawValue = JSON.parse(raw);
-    } catch (parseError) {
-      let lastParseError: unknown = parseError;
+    } catch {
       // setting.json 可能正被另一次 update 覆盖写入，读者会短暂读到半截 JSON。
       // 先做短重试，只有连续失败才按坏文件隔离，避免把正常会话配置误清成默认值。
       for (let retryAttempt = 1; retryAttempt <= SETTINGS_PARSE_RETRY_COUNT; retryAttempt += 1) {
@@ -133,12 +133,10 @@ async function readSettingsWithMetaAt(settingsFile: string): Promise<ReadSetting
         try {
           rawValue = JSON.parse(await readFile(settingsFile, "utf-8"));
           break;
-        } catch (retryParseError) {
-          lastParseError = retryParseError;
-        }
+        } catch { /* 持续解析失败时仅记录固定诊断，避免输出配置正文。 */ }
       }
       if (rawValue === undefined) {
-        await quarantineCorruptSettingsFile(settingsFile, lastParseError);
+        await quarantineCorruptSettingsFile(settingsFile);
         return {
           settings: defaultSettings(),
           needsMigrationPersist: false,
@@ -191,7 +189,12 @@ async function writeSettingsAt(
   commitAccountSelection = false,
 ): Promise<void> {
   const settingsDir = dirname(settingsFile);
-  log("writing settings to:", settingsFile, JSON.stringify(settings));
+  // 新增 Codex 提示词后，全量设置日志会泄露用户指令；只记录保存行为及有界元数据。
+  log("writing settings to:", settingsFile, {
+    settingCount: Object.keys(settings).length,
+    codexPromptConfigured: Boolean(settings.codexPrompt?.trim()),
+    codexPromptLength: settings.codexPrompt?.length ?? 0,
+  });
   maybeThrowInjectedFsFault({ operation: "mkdir", path: settingsDir });
   await mkdir(settingsDir, { recursive: true });
   if (!shouldCommit()) return;

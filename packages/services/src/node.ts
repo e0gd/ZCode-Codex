@@ -2498,6 +2498,7 @@ export function createLocalServices(options: {
               toolSearchMode: settings.toolSearchMode ?? "off",
               memoryEnabled: settings.memoryEnabled === true,
               codexAutoSubagentsEnabled: settings.codexAutoSubagentsEnabled === true,
+              codexPrompt: settings.codexPrompt ?? "",
               codexMcpConfigPath: settings.codexMcpConfigPath ?? "",
               codexSkillRoots: settings.codexSkillRoots ?? [],
               codexSyncMcp: settings.codexSyncMcp === true,

@@ -1001,7 +1001,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
               workspacePath: workingDirectory,
               env: options.env ?? process.env,
               resolveModel: providerModelRuntime.resolveNativeCodexModel,
-              resolveAutoSubagents: options.resolveCodexAutoSubagents,
+              resolveTurnPreferences: options.resolveCodexTurnPreferences,
               resolveResources: resolveCurrentNativeResources,
             })
           : options.executionEngine === "zcode"

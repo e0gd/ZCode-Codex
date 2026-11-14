@@ -3503,8 +3503,8 @@ async function createRecord(
   let ownSessionRecord: ZCodeProtocolSessionRecord | undefined;
   const app = await createWorkspaceZCodeApp(context, workspace, {
     executionEngine: startupPreferences.executionEngine,
-    resolveCodexAutoSubagents: async () => {
-      // 每轮从执行 Host 读取，桌面与手机共享既有 runtime 时也不会沿用过期的开启状态。
+    resolveCodexTurnPreferences: async () => {
+      // 提示词与派生策略共用本轮 Host 快照，避免手机/桌面续接使用旧值或重复扫描资源。
       const preferences = await requestSessionRuntimePreferences(
         context,
         sessionId,
@@ -3513,7 +3513,10 @@ async function createRecord(
         undefined,
         workspace,
       );
-      return preferences.codexAutoSubagentsEnabled === true;
+      return {
+        codexAutoSubagentsEnabled: preferences.codexAutoSubagentsEnabled === true,
+        codexPrompt: preferences.codexPrompt ?? "",
+      };
     },
     resolveCodexResourcePreferences: async () => {
       const current = await requestSessionRuntimePreferences(

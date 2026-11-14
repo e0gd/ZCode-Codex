@@ -1,5 +1,12 @@
 # Native Codex adapter
 
+`NativeCodexTurnPreferences` supplies optional `codexAutoSubagentsEnabled` and
+`codexPrompt` from one executing-Host read per turn. `resolveTurnPreferences`
+replaces the boolean-only collaboration resolver. Prompt text is bounded by the
+shared schema, frozen for the turn and supplemental to native instructions.
+Per-turn `zcode-codex-prompt` context also withdraws a prior value when cleared;
+it does not modify base instructions, user input, permission or title sampling.
+
 Native dispatch/retry observations expose only `executionStatus=waiting/retrying`
 for the active parent, without inferred retry counts or hidden reasoning. Core owns
 the persisted event; ProductProjection owns derived desktop/Web loading state.

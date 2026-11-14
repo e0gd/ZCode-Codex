@@ -3,6 +3,13 @@ import { z } from "zod";
 export const appToolSearchModeSchema = z.enum(["auto", "local", "off"]);
 export type AppToolSearchMode = z.infer<typeof appToolSearchModeSchema>;
 
+export const CODEX_PROMPT_MAX_LENGTH = 16000;
+/** Preserve formatting; only the native adapter interprets whitespace-only text as empty. */
+export const codexPromptSchema = z
+  .string()
+  .max(CODEX_PROMPT_MAX_LENGTH)
+  .refine((value) => !value.includes("\0"), "Codex prompt cannot contain NUL characters");
+
 // Web 输入的是执行 Host 的路径，不能用浏览器本机的操作系统判断绝对路径。
 const MAX_CODEX_RESOURCE_PATH_CHARS = 4096;
 const MAX_CODEX_SKILL_ROOTS = 32;

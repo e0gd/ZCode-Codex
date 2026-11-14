@@ -34,6 +34,7 @@ export { conversationQuoteSchema, conversationQuotesSchema } from "../conversati
 import { z } from "zod";
 import {
   codexResourcePathSchema,
+  codexPromptSchema,
   codexSkillRootsSchema,
   codexSkillDisabledPathsSchema,
   codexSkillEnabledPathsSchema,
@@ -2157,6 +2158,7 @@ export const zcodeSessionRuntimePreferencesResultSchema = z
     // Host 按任务项目归属派生；旧 Host 省略时使用 ZCode 默认引擎。
     executionEngine: z.enum(["zcode", "codex"]).optional(),
     codexAutoSubagentsEnabled: z.boolean().optional(),
+    codexPrompt: codexPromptSchema.optional(),
     codexMcpConfigPath: codexResourcePathSchema.optional(),
     codexSkillRoots: codexSkillRootsSchema.optional(),
     codexSyncMcp: z.boolean().optional(),

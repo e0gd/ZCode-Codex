@@ -7,6 +7,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createSqliteSessionStore } from "@zcode/adapters/storage";
 import {
   BUILTIN_MODEL_PROVIDER_IDS,
+  CODEX_PROMPT_MAX_LENGTH,
+  appSettingsSchema,
+  appSettingsPatchSchema,
+  codexPromptSchema,
   ZCODE_SESSION_RUNTIME_PREFERENCES_REQUEST_TIMEOUT_MS,
   zcodeProtocolMethods,
   zcodeMessagePartSchema,
@@ -25,6 +29,7 @@ import {
   zcodeWorkspaceCancelGenerateTextResultSchema,
   zcodeWorkspacePresentationSchema,
   zcodeWorkspaceUpdateInteractionPreferencesResultSchema,
+  zcodeSessionRuntimePreferencesResultSchema,
   type ZCodeProtocolMessage,
   type ZCodeProtocolNotification,
 } from "@zcode/shared";
@@ -94,6 +99,34 @@ const workspace = {
   workspacePath: "/workspace/app",
   workspaceKey: "/workspace/app",
 };
+
+describe("Codex prompt settings contract", () => {
+  it("defaults old settings to the native prompt and preserves multiline text through save and reload", () => {
+    const original = appSettingsSchema.parse({});
+    expect(original.codexPrompt).toBe("");
+    const prompt = "  Use 中文 and emoji 😀.\n  Preserve this indentation.\n";
+    const patch = appSettingsPatchSchema.parse({ codexPrompt: prompt });
+    const reloaded = appSettingsSchema.parse({ ...original, ...patch });
+    expect(reloaded.codexPrompt).toBe(prompt);
+    expect(appSettingsSchema.parse({ ...reloaded, ...appSettingsPatchSchema.parse({ codexPrompt: "" }) }).codexPrompt).toBe("");
+    expect(appSettingsPatchSchema.parse({ memoryEnabled: true })).not.toHaveProperty("codexPrompt");
+  });
+
+  it("accepts blank and maximum-length prompts without trimming or altering text", () => {
+    expect(CODEX_PROMPT_MAX_LENGTH).toBe(16000);
+    for (const prompt of ["", " \n\t ", "😀".repeat(CODEX_PROMPT_MAX_LENGTH / 2)]) {
+      expect(codexPromptSchema.parse(prompt)).toBe(prompt);
+      expect(appSettingsPatchSchema.parse({ codexPrompt: prompt }).codexPrompt).toBe(prompt);
+      expect(zcodeSessionRuntimePreferencesResultSchema.parse({ nativeSearchEnhancementsEnabled: true, codexPrompt: prompt }).codexPrompt).toBe(prompt);
+    }
+  });
+
+  it.each(["x".repeat(16001), "bad\0prompt", 42, null])("rejects invalid prompt values at settings and Host protocol boundaries", prompt => {
+    expect(appSettingsPatchSchema.safeParse({ codexPrompt: prompt }).success).toBe(false);
+    expect(appSettingsSchema.safeParse({ codexPrompt: prompt }).success).toBe(false);
+    expect(zcodeSessionRuntimePreferencesResultSchema.safeParse({ nativeSearchEnhancementsEnabled: true, codexPrompt: prompt }).success).toBe(false);
+  });
+});
 
 function currentOnlyModelOption() {
   return {
@@ -3895,7 +3928,7 @@ describe("ZCodeProtocolAgentServer", () => {
     }
   });
 
-  it("refreshes native delegation preferences through the trusted Host for the existing session", async () => {
+  it("refreshes native turn preferences through one trusted Host read for the existing session", async () => {
     const createdAppOptions: ZCodeAppOptions[] = [];
     const server = new ZCodeProtocolAgentServer({
       createZCodeApp: (options) => {
@@ -3905,10 +3938,12 @@ describe("ZCodeProtocolAgentServer", () => {
       cwd: workspace.workspacePath,
     });
     let enabled: boolean | undefined;
+    let prompt: string | undefined;
     const requests = attachSessionRuntimePreferencesResponder(server, () => ({
       executionEngine: "codex",
       nativeSearchEnhancementsEnabled: true,
       ...(enabled === undefined ? {} : { codexAutoSubagentsEnabled: enabled }),
+      ...(prompt === undefined ? {} : { codexPrompt: prompt }),
     }));
     try {
       await requestResult(server, {
@@ -3916,12 +3951,14 @@ describe("ZCodeProtocolAgentServer", () => {
         method: zcodeProtocolMethods.sessionCreate,
         params: { workspace },
       });
-      const read = createdAppOptions[0]!.resolveCodexAutoSubagents!;
-      expect(await read()).toBe(false);
+      const read = createdAppOptions[0]!.resolveCodexTurnPreferences!;
+      expect(await read()).toEqual({ codexAutoSubagentsEnabled: false, codexPrompt: "" });
       enabled = true;
-      expect(await read()).toBe(true);
+      prompt = "Keep notes in 中文.\nPreserve indentation:  two spaces.";
+      expect(await read()).toEqual({ codexAutoSubagentsEnabled: true, codexPrompt: prompt });
       enabled = false;
-      expect(await read()).toBe(false);
+      prompt = "";
+      expect(await read()).toEqual({ codexAutoSubagentsEnabled: false, codexPrompt: "" });
       expect(requests.map((request) => (request.params as { scope: string }).scope)).toEqual([
         "runtime-materialization",
         "user-execution",
@@ -3936,6 +3973,28 @@ describe("ZCodeProtocolAgentServer", () => {
     } finally {
       await server.shutdown();
     }
+  });
+
+  it.each([
+    { error: { code: -32603, message: "Host settings unavailable" } },
+    { result: { nativeSearchEnhancementsEnabled: true, codexPrompt: "bad\0prompt" } },
+    { result: { nativeSearchEnhancementsEnabled: true, codexPrompt: "x".repeat(16001) } },
+  ])("rejects native turn preferences when the Host fails or returns an invalid prompt", async response => {
+    const createdAppOptions: ZCodeAppOptions[] = [];
+    const server = new ZCodeProtocolAgentServer({
+      createZCodeApp: options => { createdAppOptions.push(options); return createFakeApp(options); },
+      cwd: workspace.workspacePath,
+    });
+    attachSessionRuntimePreferencesResponder(server, () => ({ executionEngine: "codex", nativeSearchEnhancementsEnabled: true }));
+    try {
+      await requestResult(server, { id: 1, method: zcodeProtocolMethods.sessionCreate, params: { workspace } });
+      server.setNotificationSink(message => {
+        if ("id" in message && message.method === zcodeProtocolMethods.sessionRequestRuntimePreferences) {
+          void server.handleMessage({ id: message.id, ...response } as ZCodeProtocolMessage);
+        }
+      });
+      await expect(createdAppOptions[0]!.resolveCodexTurnPreferences!()).rejects.toThrow();
+    } finally { await server.shutdown(); }
   });
 
   it("refreshes native resource preferences and preserves Host MCP source, disabled rows and skill paths", async () => {
@@ -8174,6 +8233,7 @@ function attachSessionRuntimePreferencesResponder(
   ) => {
     executionEngine?: "zcode" | "codex";
     codexAutoSubagentsEnabled?: boolean;
+    codexPrompt?: string;
     nativeSearchEnhancementsEnabled: boolean;
     toolSearchMode?: "auto" | "local" | "off";
     memoryEnabled?: boolean;

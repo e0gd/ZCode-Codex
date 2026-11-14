@@ -9,6 +9,8 @@ import type {
 } from "@zcode/shared";
 import {
   appToolSearchModeSchema,
+  CODEX_PROMPT_MAX_LENGTH,
+  codexPromptSchema,
   getCodexSkillPathKey,
   createCodexSkillSelector,
 } from "@zcode/shared";
@@ -130,6 +132,7 @@ export function CodexSubagentsSettings({
 
 type CodexResourcePreferences = Pick<
   AppSettings,
+  | "codexPrompt"
   | "codexMcpConfigPath"
   | "codexSkillRoots"
   | "codexSyncMcp"
@@ -157,6 +160,7 @@ export function CodexResourcesSettings({
   workspaceIdentity?: string;
 }) {
   const { intl } = useZCodeIntl();
+  const [prompt, setPrompt] = useState("");
   const [mcpPath, setMcpPath] = useState("");
   const [skillDirectories, setSkillDirectories] = useState("");
   const [syncMcp, setSyncMcp] = useState(false);
@@ -168,6 +172,7 @@ export function CodexResourcesSettings({
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [saved, setSaved] = useState(false);
+  const storedPrompt = settings?.codexPrompt ?? "";
   const storedMcpPath = settings?.codexMcpConfigPath ?? "";
   const storedSkillDirectories = (settings?.codexSkillRoots ?? []).join("\n");
   const storedSyncMcp = settings?.codexSyncMcp === true;
@@ -182,6 +187,10 @@ export function CodexResourcesSettings({
     codexSkillDisabledPaths: disabledSkillPaths,
     codexSkillEnabledPaths: enabledSkillPaths,
   });
+  useEffect(() => {
+    // 提示词有独立草稿；无关资源设置广播不能覆盖用户尚未保存的输入。
+    setPrompt(storedPrompt);
+  }, [storedPrompt]);
   useEffect(() => {
     // 只跟随资源权威字段，避免其他设置广播清掉未提交的路径和 MCP 选择草稿。
     setMcpPath(storedMcpPath);
@@ -213,17 +222,20 @@ export function CodexResourcesSettings({
   const invalidSkills =
     skillRoots.length > CODEX_SKILL_ROOT_MAX_COUNT ||
     skillRoots.some((path) => path.length > CODEX_RESOURCE_PATH_MAX_LENGTH);
+  const invalidPrompt = !codexPromptSchema.safeParse(prompt).success;
   const unavailable = !settings || saving;
   const edited = () => {
     setFailed(false);
     setSaved(false);
   };
   const save = async () => {
+    if (invalidPrompt) return;
     setSaving(true);
     setFailed(false);
     setSaved(false);
     try {
       await onSave({
+        codexPrompt: prompt,
         codexMcpConfigPath: mcpPath.trim(),
         codexSkillRoots: skillRoots,
         codexSyncMcp: syncMcp,
@@ -249,6 +261,36 @@ export function CodexResourcesSettings({
         {intl.formatMessage({ id: "settings.codex.resources.description" })}
       </p>
       <SettingsGroupCard>
+        <div className="space-y-2 px-4 py-3">
+          <label htmlFor="codex-prompt" className="text-ui-base font-medium text-foreground">
+            {intl.formatMessage({ id: "settings.codex.prompt.label" })}
+          </label>
+          <SettingsFormTextarea
+            id="codex-prompt"
+            data-testid="codex-prompt"
+            aria-describedby="codex-prompt-description codex-prompt-length"
+            aria-invalid={invalidPrompt || undefined}
+            rows={5}
+            maxLength={CODEX_PROMPT_MAX_LENGTH}
+            className="max-h-72 text-mobile-input-safe md:text-ui-base"
+            value={prompt}
+            placeholder={intl.formatMessage({ id: "settings.codex.prompt.placeholder" })}
+            disabled={unavailable}
+            onChange={(event) => {
+              edited();
+              setPrompt(event.target.value);
+            }}
+          />
+          <p id="codex-prompt-description" className="text-ui-sm leading-5 text-foreground-subtle">
+            {intl.formatMessage({ id: "settings.codex.prompt.description" })}
+          </p>
+          <p id="codex-prompt-length" className="text-ui-sm text-foreground-subtle">
+            {intl.formatMessage(
+              { id: "settings.codex.prompt.length" },
+              { count: prompt.length, max: CODEX_PROMPT_MAX_LENGTH },
+            )}
+          </p>
+        </div>
         <SettingsRow
           controlLayout="wide"
           label={intl.formatMessage({ id: "settings.codex.resources.nativeMcp" })}
@@ -676,6 +718,14 @@ export function CodexResourcesSettings({
           {intl.formatMessage({ id: "settings.codex.resources.invalidSkills" })}
         </p>
       ) : null}
+      {invalidPrompt ? (
+        <p role="alert" className="text-ui-sm text-foreground">
+          {intl.formatMessage(
+            { id: "settings.codex.prompt.invalid" },
+            { max: CODEX_PROMPT_MAX_LENGTH },
+          )}
+        </p>
+      ) : null}
       {failed ? (
         <p role="alert" className="text-ui-sm text-foreground">
           {intl.formatMessage({ id: "settings.codex.resources.saveFailed" })}
@@ -688,7 +738,7 @@ export function CodexResourcesSettings({
       ) : null}
       <Button
         data-testid="codex-resources-save"
-        disabled={unavailable || invalidSkills}
+        disabled={unavailable || invalidSkills || invalidPrompt}
         onClick={() => void save()}
       >
         {intl.formatMessage({ id: "common.saveChanges" })}

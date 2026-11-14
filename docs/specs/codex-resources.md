@@ -1,5 +1,49 @@
 # Codex MCP and skill sources
 
+## Codex prompt
+
+Settings → Agent capabilities → Codex integration includes an optional multiline
+**Codex prompt** field. AppSettings on the executing Host is the sole persisted
+owner of `codexPrompt` (default empty, at most 16000 UTF-16 code units, no NUL).
+The existing settings patch/save path persists it with the integration settings;
+unknown old settings default to empty. Whitespace-only values act as empty.
+Nonempty values supplement native Codex instructions; they do not replace its
+base prompt, project AGENTS.md, skills, permission policy or delegation policy.
+The field explains this behavior and that changes apply on the next turn, across
+all Codex projects on that executing computer, including Web/mobile continuations.
+Ordinary ZCode sessions and title-only sampling are unaffected.
+Settings read/write diagnostics must never include the prompt body or malformed
+JSON snippets; only field names, configured state and bounded length metadata may
+be logged.
+
+One per-turn `user-execution` runtime-preferences read supplies both
+`codexAutoSubagentsEnabled` and `codexPrompt` through
+`resolveCodexTurnPreferences` / `resolveTurnPreferences`. It replaces the old
+boolean-only collaboration resolver; it does not add a second Host read, resource
+scan, process, settings file or environment variable. The adapter validates and
+copies the admitted values before dispatch. A running turn keeps its snapshot.
+The exact saved thread is resumed and each turn delivers the current supplemental
+prompt through a stable application additionalContext key `zcode-codex-prompt`.
+Clearing a previously nonempty value explicitly withdraws the previous custom
+instruction via that same key, without erasing native instructions or replaying
+input. It does not claim to erase historical text already seen by a model.
+
+```text
+desktop / rebuilt Web settings -> existing settings service -> Host AppSettings
+next turn -> user-execution preference read (one snapshot)
+  -> native adapter -> same thread + per-turn application context
+  -> official Codex model/tool loop
+```
+
+Acceptance: empty/missing/whitespace defaults, multiline Unicode preservation,
+length/NUL validation at save and runtime boundaries, save/reload/clear/failure,
+unsaved draft retention after unrelated settings changes, next-turn updates on
+the same thread, changes during a turn deferred to the next, missing Host errors,
+preserved native instructions/resources/permission/delegation, normal ZCode
+isolation and desktop/mobile widths with both locales/themes. The official hosted
+frontend gains no new settings field until it is independently deployed; its
+existing Codex conversations use the executing Host's saved value next turn.
+
 `codexUseNativeMcp` is an independent AppSettings preference, defaulting to true,
 including settings written by older clients. When on, invocation overrides retain
 Codex-discovered MCP definitions and their existing enabled/authentication state,

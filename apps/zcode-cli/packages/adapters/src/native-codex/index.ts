@@ -13,9 +13,10 @@ import { NativeChildTranscriptReader } from "./child-transcript.js";
 import { generateNativeCodexTitle } from "./title.js";
 import { acquireNativeProcessLock, type NativeProcessLock } from "./process-lock.js";
 import { NativeQuestionDeliveries, nativeQuestions } from "./questions.js";
-import type { NativeCodexResourceSnapshot } from "./contract.js";
+import type { NativeCodexResourceSnapshot, NativeCodexTurnPreferences } from "./contract.js";
+import { admitNativeCodexTurnPreferences, nativeCodexTurnContext } from "./turn-preferences.js";
 import { configureNativeCodexResources, prepareNativeCodexResources, type PreparedNativeCodexResources } from "./resources.js";
-export type { NativeCodexResourcePreferences, NativeCodexResourceSnapshot } from "./contract.js";
+export type { NativeCodexResourcePreferences, NativeCodexResourceSnapshot, NativeCodexTurnPreferences } from "./contract.js";
 export { NativeCodexAccountController } from "./account.js";
 export type { NativeCodexAccountOptions } from "./account.js";
 type ExecuteInput = Parameters<NativeTurnExecutor["execute"]>[0];
@@ -26,7 +27,7 @@ export interface NativeCodexOptions {
   stateDirectory?: string;
   model?: string;
   resolveModel?: NativeCodexModelResolver;
-  resolveAutoSubagents?: () => Promise<boolean>;
+  resolveTurnPreferences?: () => Promise<NativeCodexTurnPreferences>;
   resolveResources?: (canonicalInput: string) => Promise<NativeCodexResourceSnapshot>;
   provider?: string;
   baseUrl?: string;
@@ -194,7 +195,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     if (sampling) { sampling.controller.abort(); await sampling.settled.catch(() => {}); }
     input.signal.throwIfAborted();
     const userInput = nativeUserInput(input);
-    const autoSubagents = (await this.options.resolveAutoSubagents?.()) === true;
+    const turnPreferences = admitNativeCodexTurnPreferences(await this.options.resolveTurnPreferences?.());
     const resourceSnapshot = await this.options.resolveResources?.(input.canonicalInput ?? input.text);
     const resources = await prepareNativeCodexResources(resourceSnapshot, this.options);
     input.signal.throwIfAborted();
@@ -220,10 +221,10 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     const directory = join(canonicalState, hash(pathKey(workspace)), hash(input.sessionId));
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const lock = await acquireNativeProcessLock(directory);
-    try { return await this.run(input, workspace, directory, configOverrides, resolvedModel, userInput, autoSubagents, resources, lock); }
+    try { return await this.run(input, workspace, directory, configOverrides, resolvedModel, userInput, turnPreferences, resources, lock); }
     finally { await lock.release(); }
   }
-  private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, autoSubagents: boolean, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
+  private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, turnPreferences: Readonly<NativeCodexTurnPreferences>, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
     let connection: CodexConnection | undefined;
     const permission = nativePermission(input.permission);
     let threadId = "";
@@ -537,12 +538,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         if (!selected || (effort !== undefined && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === effort))) throw unavailable();
         if (userInput.some(item => item.type === "image") && !selected.inputModalities.includes("image")) throw unavailable();
       }
-      const delegationPolicy = autoSubagents
-        ? "Proactively delegate useful independent work to subagents when it improves the task. Keep simple work in the main agent. Delegation does not broaden permissions or override explicit user/project constraints."
-        : "Do not spawn subagents unless the user or applicable AGENTS.md/skill instructions explicitly request subagents, delegation, or parallel agent work. Handle other work in the main agent.";
-      // 0.166.0 恢复线程时不会更新模型已见的开发指令；按轮应用上下文才能让旧会话立即读取新偏好。
-      const additionalContext: Record<string, { kind: "application"; value: string }> = { "zcode-codex-subagents": { kind: "application", value: `<zcode_subagent_policy>\n${delegationPolicy}\n</zcode_subagent_policy>` } };
-      if (resources.pluginReferenceWarning !== undefined) additionalContext["zcode-plugin-mcp-availability"] = { kind: "application", value: resources.pluginReferenceWarning || "No package MCP warnings for this turn; only currently exposed tools establish availability." };
+      const additionalContext = nativeCodexTurnContext(turnPreferences, resources.pluginReferenceWarning);
       const settings = { cwd: workspace, model, modelProvider: provider, sandbox: permission.sandbox, approvalPolicy: permission.approvalPolicy,
         ...(resolvedModel || Object.keys(resourceConfig).length ? { config: { ...resourceConfig, ...(resolvedModel ? { model_reasoning_effort: effort ?? null } : {}) } } : {}) };
 
@@ -713,7 +709,7 @@ export interface NativeCodexProjectOptions {
   env?: NodeJS.ProcessEnv;
   binaryPath?: string;
   codexHome?: string;
-  resolveAutoSubagents?: () => Promise<boolean>;
+  resolveTurnPreferences?: () => Promise<NativeCodexTurnPreferences>;
   resolveResources?: (canonicalInput: string) => Promise<NativeCodexResourceSnapshot>;
   resolveModel?: NativeCodexModelResolver;
 }
@@ -757,7 +753,7 @@ export async function createNativeCodexExecutor(options: NativeCodexProjectOptio
     binaryPath,
     codexHome: canonicalHome,
     ...(options.resolveModel ? { resolveModel: options.resolveModel } : {}),
-    ...(options.resolveAutoSubagents ? { resolveAutoSubagents: options.resolveAutoSubagents } : {}),
+    ...(options.resolveTurnPreferences ? { resolveTurnPreferences: options.resolveTurnPreferences } : {}),
     ...(options.resolveResources ? { resolveResources: options.resolveResources } : {}),
     ...nativeCodexEnvironmentOptions(env),
     env: { ...env },

@@ -1,5 +1,11 @@
 # Tool Change Chain Spec
 
+Codex integration prompt -> existing Host AppSettings/save path -> one per-turn
+runtime-preferences snapshot -> native adapter application context -> official
+loop. Empty values restore native prompt behavior for subsequent turns; custom
+text does not grant tools or permissions. Existing collaboration/resource context
+and user input remain separate. See the Codex prompt specification.
+
 Native notification admission combines only exact matching, contiguous unstarted
 text/child-output deltas into bounded 16 KiB batches, before the same Core and
 desktop/Web projection. Active items, question/observation operations and all

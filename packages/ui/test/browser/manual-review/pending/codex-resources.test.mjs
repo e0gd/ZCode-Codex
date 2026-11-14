@@ -159,6 +159,7 @@ for (const width of [390, 1200])
     for (const theme of ["light", "dark"]) {
       test(`Codex resources ${width}/${locale}/${theme}`, async () => {
         await settings.update({
+          codexPrompt: "",
           codexMcpConfigPath: "",
           codexSkillRoots: [],
           codexSyncMcp: false,
@@ -182,12 +183,17 @@ for (const width of [390, 1200])
           const nativeMcp = page.getByTestId("codex-use-native-mcp");
           const skillSync = page.locator('[data-testid="codex-sync-skills"]');
           const save = page.locator('[data-testid="codex-resources-save"]');
+          const prompt = page.getByTestId("codex-prompt");
           await mcp.waitFor();
+          await prompt.waitFor({ timeout: 10000 });
           assert.equal(await page.locator("main").getAttribute("data-codex-navigation"), "true");
           await page.waitForFunction(
             () => !document.querySelector('[data-testid="codex-mcp-config-path"]').disabled,
           );
           assert.equal(await mcp.inputValue(), "");
+          assert.equal(await prompt.inputValue(), "");
+          const customPrompt = "请先检查项目规范。\nPreserve Unicode 😀 and exact whitespace.  ";
+          await prompt.fill(customPrompt);
           assert.equal(await skills.inputValue(), "");
           assert.equal(await mcpSync.getAttribute("aria-checked"), "false");
           assert.equal(await nativeMcp.getAttribute("aria-checked"), "true");
@@ -198,6 +204,7 @@ for (const width of [390, 1200])
           await save.click();
           await page.getByRole("status").waitFor();
           assert.equal((await settings.get()).codexMcpConfigPath, "C:\\Codex Config\\config.toml");
+          assert.equal((await settings.get()).codexPrompt, customPrompt);
           assert.equal((await settings.get()).codexUseNativeMcp, false);
           assert.deepEqual((await settings.get()).codexSkillRoots, [
             "C:\\Codex Skills",
@@ -291,7 +298,12 @@ for (const width of [390, 1200])
           assert.equal(await userSkill.getAttribute("aria-checked"), "false");
           assert.equal(await workspaceSkill.getAttribute("aria-checked"), "true");
           assert.equal(await mcp.inputValue(), "C:\\Codex Config\\config.toml");
+          assert.equal(await prompt.inputValue(), customPrompt);
           assert.equal(await dependentSkill.getAttribute("aria-checked"), "true");
+          await prompt.locator("..").screenshot({
+            path: join(evidence, `prompt-${width}-${locale}-${theme}.png`),
+            animations: "disabled",
+          });
           await page.screenshot({
             path: join(evidence, `${width}-${locale}-${theme}.png`),
             fullPage: true,
@@ -303,6 +315,8 @@ for (const width of [390, 1200])
           });
           await mcpSync.click();
           await mcp.fill("C:\\Unsaved\\config.toml");
+          const unsavedPrompt = "Keep this draft after a failed save.\n保留草稿。";
+          await prompt.fill(unsavedPrompt);
           await workspaceSkill.click();
           await page.route("**/codex-resource-settings", (route) =>
             route.request().method() === "POST"
@@ -312,6 +326,8 @@ for (const width of [390, 1200])
           await save.click();
           await page.getByRole("alert").waitFor();
           assert.equal(await mcp.inputValue(), "C:\\Unsaved\\config.toml");
+          assert.equal(await prompt.inputValue(), unsavedPrompt);
+          assert.equal((await settings.get()).codexPrompt, customPrompt);
           assert.equal((await settings.get()).codexMcpConfigPath, "C:\\Codex Config\\config.toml");
           assert.equal((await settings.get()).codexSyncMcp, true);
           assert.equal(await userSkill.getAttribute("aria-checked"), "false");
@@ -326,10 +342,12 @@ for (const width of [390, 1200])
           await mcp.fill("");
           await skillSync.click();
           await skills.fill("");
+          await prompt.fill("");
           await save.click();
           await page.getByRole("status").waitFor();
           const reloaded = await createSettingService().get();
           assert.equal(reloaded.codexMcpConfigPath, "");
+          assert.equal(reloaded.codexPrompt, "");
           assert.deepEqual(reloaded.codexSkillRoots, []);
           assert.equal(reloaded.codexSyncMcp, false);
           assert.equal(reloaded.codexSyncSkills, false);
@@ -342,6 +360,22 @@ for (const width of [390, 1200])
             "C:/Fixture/User/shared/SKILL.md",
           ]);
           if (width === 390 && locale === "zh-CN" && theme === "light") {
+            await prompt.fill("unsaved prompt draft");
+            await settings.update({ codexMcpConfigPath: "C:\\Unrelated\\config.toml" });
+            await page.getByTestId("fixture-settings-refresh").click();
+            await page.waitForFunction(
+              () => document.querySelector('[data-testid="codex-mcp-config-path"]').value === "C:\\Unrelated\\config.toml",
+            );
+            assert.equal(await prompt.inputValue(), "unsaved prompt draft");
+            await prompt.evaluate((element) => { element.removeAttribute("maxlength"); });
+            await prompt.fill("x".repeat(16001));
+            assert(await save.isDisabled());
+            assert.equal(await prompt.getAttribute("aria-invalid"), "true");
+            await prompt.fill("x".repeat(16000));
+            assert(!(await save.isDisabled()));
+            await prompt.fill("invalid\0prompt");
+            assert(await save.isDisabled());
+            await prompt.fill("");
             await skills.fill(
               Array.from({ length: 33 }, (_, index) => `C:\\Skills${index}`).join("\n"),
             );

@@ -137,8 +137,10 @@ export type ZCodeAppRuntimeConfigInput = AgentRuntimeConfig;
 export interface ZCodeAppOptions {
   /** Host 派生的项目引擎；冻结于 app 创建。缺省仅供独立 CLI 兼容旧环境选项。 */
   executionEngine?: "zcode" | "codex";
-  /** Host 每轮读取；仅作用于原生 Codex，不改变普通子智能体定义。 */
-  resolveCodexAutoSubagents?: () => Promise<boolean>;
+  /** Host 每轮一次读取 Codex 附加指令与派生偏好，不改变普通 ZCode 定义。 */
+  resolveCodexTurnPreferences?: () => Promise<
+    import("@zcode/adapters/native-codex").NativeCodexTurnPreferences
+  >;
   /** 每轮从执行 Host 读取，包含原始 MCP 来源与禁用状态；装配层继续做信任过滤。 */
   resolveCodexResourcePreferences?: () => Promise<
     import("@zcode/adapters/native-codex").NativeCodexResourceSnapshot

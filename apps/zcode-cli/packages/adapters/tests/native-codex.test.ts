@@ -804,16 +804,16 @@ describe("native automatic subagent preference", () => {
     const settings = rpc.calls.find(call => call.method === "thread/start")!.params!;
     expect(settings).not.toHaveProperty("developerInstructions");
     const turn = rpc.calls.find(call => call.method === "turn/start")!.params!;
-    expect(turn.additionalContext).toEqual({"zcode-codex-subagents": {kind:"application",value:expect.stringContaining("Do not spawn subagents unless")}});
+    expect(turn.additionalContext).toMatchObject({"zcode-codex-subagents": {kind:"application",value:expect.stringContaining("Do not spawn subagents unless")}});
     expect(settings).not.toHaveProperty("multiAgentMode");
   });
   it("refreshes on the same thread and applies on/off without changing user input or permissions", async () => {
     const rpc = server(); const { options } = await fixture(); let enabled = true;
-    const resolveAutoSubagents = vi.fn(async () => enabled);
-    const executor = new NativeCodexExecutor({ ...options, resolveAutoSubagents });
+    const resolveTurnPreferences = vi.fn(async () => ({ codexAutoSubagentsEnabled: enabled }));
+    const executor = new NativeCodexExecutor({ ...options, resolveTurnPreferences });
     await executor.execute(input()); enabled = false;
     await executor.execute(input({ inputId: "second" }));
-    expect(resolveAutoSubagents).toHaveBeenCalledTimes(2);
+    expect(resolveTurnPreferences).toHaveBeenCalledTimes(2);
     const turns = rpc.calls.filter(call => call.method === "turn/start");
     expect(JSON.stringify(turns[0]!.params!.additionalContext)).toContain("Proactively delegate");
     expect(JSON.stringify(turns[1]!.params!.additionalContext)).toContain("Do not spawn subagents unless");
@@ -824,8 +824,62 @@ describe("native automatic subagent preference", () => {
   });
   it("fails before dispatch when Host preference lookup fails", async () => {
     server(); const { options } = await fixture();
-    const executor = new NativeCodexExecutor({ ...options, resolveAutoSubagents: async () => { throw Error("Host unavailable"); } });
+    const executor = new NativeCodexExecutor({ ...options, resolveTurnPreferences: async () => { throw Error("Host unavailable"); } });
     await expect(executor.execute(input())).rejects.toThrow("Host unavailable");
+    expect(mock.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe("native supplemental Codex prompt", () => {
+  it("refreshes custom multiline instructions and clears them on the exact same thread", async () => {
+    const rpc = server(); const { options } = await fixture();
+    let codexPrompt = "";
+    const resolveTurnPreferences = vi.fn(async () => ({ codexPrompt, codexAutoSubagentsEnabled: true }));
+    const executor = new NativeCodexExecutor({ ...options, resolveTurnPreferences });
+    for (const [index, prompt] of ["", "  用中文回答。\nPreserve 😀 indentation.  ", "Changed instructions", " \n\t"].entries()) {
+      codexPrompt = prompt;
+      await executor.execute(input({ inputId: `prompt-${index}` }));
+    }
+    expect(resolveTurnPreferences).toHaveBeenCalledTimes(4);
+    const turns = rpc.calls.filter(call => call.method === "turn/start");
+    expect(turns.map(call => call.params!.threadId)).toEqual(Array(4).fill("thread-1"));
+    const contexts = turns.map(call => call.params!.additionalContext as Record<string, { kind: string; value: string }>);
+    expect(contexts[0]!["zcode-codex-prompt"]!.value).toContain("No custom Codex prompt");
+    expect(contexts[1]!["zcode-codex-prompt"]).toEqual({ kind: "application", value: "  用中文回答。\nPreserve 😀 indentation.  " });
+    expect(contexts[2]!["zcode-codex-prompt"]!.value).toBe("Changed instructions");
+    expect(contexts[3]!["zcode-codex-prompt"]!.value).toContain("withdrawn");
+    for (const context of contexts) expect(context["zcode-codex-subagents"]!.value).toContain("Proactively delegate");
+    expect(turns.map(call => call.params!.input)).toEqual(Array(4).fill([{ type: "text", text: "hello", text_elements: [] }]));
+    expect(rpc.calls.filter(call => call.method === "thread/start")).toHaveLength(1);
+    expect(rpc.calls.filter(call => call.method === "thread/resume")).toHaveLength(3);
+    for (const call of rpc.calls.filter(call => ["thread/start", "thread/resume"].includes(String(call.method)))) {
+      expect(call.params).not.toHaveProperty("baseInstructions"); expect(call.params).not.toHaveProperty("developerInstructions");
+    }
+  });
+
+  it("freezes a copied preference before resource resolution and keeps package warnings independent", async () => {
+    const rpc = server(); const { options } = await fixture();
+    const preferences = { codexPrompt: "Admitted prompt", codexAutoSubagentsEnabled: true };
+    const executor = new NativeCodexExecutor({ ...options,
+      resolveTurnPreferences: async () => preferences,
+      resolveResources: async () => {
+        preferences.codexPrompt = "Later edit"; preferences.codexAutoSubagentsEnabled = false;
+        return { preferences: {}, pluginReferenceWarning: "Fixture package warning" };
+      },
+    });
+    await executor.execute(input());
+    const context = rpc.calls.find(call => call.method === "turn/start")!.params!.additionalContext;
+    expect(context).toMatchObject({
+      "zcode-codex-prompt": { value: "Admitted prompt" },
+      "zcode-codex-subagents": { value: expect.stringContaining("Proactively delegate") },
+      "zcode-plugin-mcp-availability": { value: "Fixture package warning" },
+    });
+  });
+
+  it.each(["x".repeat(16001), "invalid\0prompt", 42, null])("rejects invalid prompt settings before spawning (%#)", async codexPrompt => {
+    server(); const { options } = await fixture();
+    const executor = new NativeCodexExecutor({ ...options, resolveTurnPreferences: async () => ({ codexPrompt: codexPrompt as string }) });
+    await expect(executor.execute(input())).rejects.toMatchObject({ code: "NATIVE_CODEX_PROMPT_INVALID" });
     expect(mock.spawn).not.toHaveBeenCalled();
   });
 });

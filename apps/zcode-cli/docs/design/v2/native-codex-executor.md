@@ -1,5 +1,16 @@
 # Native Codex executor
 
+Optional Host-owned `codexPrompt` is admitted with the collaboration preference
+through one `resolveTurnPreferences` read per turn. Empty or whitespace-only
+values retain native instructions; nonempty multiline text supplements them
+through the stable `zcode-codex-prompt` application context. That key explicitly
+withdraws previous custom instructions when cleared on an existing thread.
+Validate the shared 16000-code-unit/no-NUL contract before dispatch and freeze
+the per-turn value. Never replace base/developer instructions, replay input,
+inject into title sampling or alter ordinary ZCode execution. Settings ownership,
+delivery order and acceptance are specified in
+[Codex resources](../../../../../docs/specs/codex-resources.md#codex-prompt).
+
 Resource snapshots retain native MCP discovery by default (`codexUseNativeMcp`).
 Only selected-source known names are shadowed; the false setting suppresses all
 native entries for the invocation even without synchronization. Configuration and

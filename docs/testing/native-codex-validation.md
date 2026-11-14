@@ -1,5 +1,32 @@
 # Native Codex validation — 2026-11-03
 
+## Supplemental Codex prompt — 2026-11-14
+
+Settings, Host runtime-preference transport and the native executor share one
+bounded `codexPrompt` definition. Each admitted turn reads preferences once and
+freezes the value before resource discovery. Five isolated official Codex 0.166.0
+turns on one thread verified default, formatted Unicode text, next-turn update,
+whitespace clearing and empty clearing. Native base instruction hashes stayed
+identical; developer, AGENTS, skills, delegation and MCP warning instructions
+remained present. Invalid length/NUL were rejected before execution. The fixture
+used localhost synthetic Responses with dummy credentials, without paid inference.
+Evidence: `codex-prompt-runtime-1113-a7qkxB/report.json` outside Git.
+
+Shared browser acceptance passed 13/13 cases covering desktop/mobile widths,
+English/Chinese, light/dark themes, save/reload/clear, failed-save draft retention,
+unrelated broadcasts, prompt boundaries and existing resource-list behavior.
+Two additional representative screenshots verified the prompt field itself.
+The settings privacy fixture also checked that save and corrupt-JSON diagnostics
+omit prompt text. Adapter and notification-budget checks passed 211/211;
+protocol/runtime-configuration checks passed 177/177. Root typecheck and all 34
+CLI typecheck tasks passed. Root lint
+reported 83 existing warnings and no errors; full CLI lint still fails on the
+unchanged 809-line `cold-event-merge.ts` (one error, 75 warnings and five admitted
+upstream line-count diagnostics). Architecture reports zero violations.
+
+Packaged installation and video attachment compatibility are separate acceptance
+steps; the above source checks do not establish either result.
+
 ## Child command-output notification bursts — 2026-11-12
 
 Two inspected incidents reported `NATIVE_CODEX_EVENT_BACKLOG_LIMIT` with reason

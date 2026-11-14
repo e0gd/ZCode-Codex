@@ -5,6 +5,12 @@ import type {
 } from "@zcode/shared";
 import type { McpServerConfig } from "@zcode/contracts";
 
+/** One admitted turn's Host-owned behavior preferences, independent of resource scans. */
+export interface NativeCodexTurnPreferences {
+  codexAutoSubagentsEnabled?: boolean;
+  codexPrompt?: string;
+}
+
 /** Persisted by the executing Host; blank values retain managed Codex discovery. */
 export interface NativeCodexResourcePreferences {
   codexMcpConfigPath?: string;

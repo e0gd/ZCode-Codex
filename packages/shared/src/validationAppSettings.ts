@@ -2,6 +2,7 @@
 import { z } from "zod";
 import {
   appToolSearchModeSchema,
+  codexPromptSchema,
   codexResourcePathSchema,
   codexSkillRootsSchema,
   codexSkillDisabledPathsSchema,
@@ -563,6 +564,7 @@ const appSettingsObjectSchema = z.object({
   proactiveSuggestionsEnabled: z.boolean().optional(),
   memoryEnabled: z.boolean().default(false),
   codexAutoSubagentsEnabled: z.boolean().default(false),
+  codexPrompt: codexPromptSchema.default(""),
   codexMcpConfigPath: codexResourcePathSchema.default(""),
   codexSkillRoots: codexSkillRootsSchema.default([]),
   codexSyncMcp: z.boolean().default(false),
@@ -684,6 +686,7 @@ export const appSettingsPatchSchema = z.object({
   proactiveSuggestionsEnabled: z.boolean().optional(),
   memoryEnabled: z.boolean().optional(),
   codexAutoSubagentsEnabled: z.boolean().optional(),
+  codexPrompt: codexPromptSchema.optional(),
   codexMcpConfigPath: codexResourcePathSchema.optional(),
   codexSkillRoots: codexSkillRootsSchema.optional(),
   codexSyncMcp: z.boolean().optional(),
