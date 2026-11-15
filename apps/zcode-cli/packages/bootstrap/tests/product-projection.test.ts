@@ -4013,6 +4013,52 @@ describe("ProductProjection 黄金测试（L1）", () => {
   });
 });
 
+describe("V4 native context usage observations", () => {
+  const usage = {
+    last: { inputTokens: 100, cachedInputTokens: 80, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 2, totalTokens: 110 },
+    total: { inputTokens: 100000, cachedInputTokens: 80000, cacheWriteInputTokens: 500, outputTokens: 20000, reasoningOutputTokens: 4000, totalTokens: 120000 },
+    modelContextWindow: 828400 as number | null,
+  };
+
+  it("updates running desktop/mobile meters without completing text, clearing waiting or double-counting totals", () => {
+    const log = new EventLog();
+    const projection = new ProductProjection("session-1", "epoch");
+    projection.applyEvent(log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200000 }));
+    const selection = { modelSelection: { providerId: "p", modelId: "m" }, contextWindow: 1000000 };
+    projection.applyEvent(log.push(SessionEventType.ModelSelected, selection));
+    projection.applyEvent(log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "long task" }, { turnId: "t" }));
+    projection.applyEvent(log.push(SessionEventType.NativeExecutionStatus, { status: "waiting" }, { turnId: "t" }));
+    const before = projection.getSnapshot();
+    const deltas = projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, usage, { turnId: "t" }));
+    for (const profile of Object.values(DELIVERY_PROFILES)) {
+      const applied = applyConversationDeltas(before, filterConversationDeltasForProfile(deltas, profile));
+      expect(applied.usage.contextWindow).toEqual({ usedTokens: 110, maxTokens: 828400, autoCompactThresholdTokens: null });
+      expect(applied.rows).toEqual(before.rows);
+      expect(applied.control).toEqual(before.control);
+    }
+    projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, usage, { turnId: "t" }));
+    projection.applyEvent(log.push(SessionEventType.ModelSelected, selection));
+    expect(projection.getSnapshot().usage.contextWindow?.maxTokens).toBe(828400);
+    expect(projection.getSnapshot().usage.cumulative).toEqual({ inputTokens: 100000, outputTokens: 20000, cacheReadTokens: 80000, cacheWriteTokens: 500 });
+    projection.applyEvent(log.push(SessionEventType.ModelSelected, { ...selection, contextWindow: 500000 }));
+    expect(projection.getSnapshot().usage.contextWindow?.maxTokens).toBe(500000);
+    projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, { ...usage, last: { ...usage.last, inputTokens: 10, totalTokens: 20 }, modelContextWindow: 475000 }, { turnId: "t" }));
+    expect(projection.getSnapshot().usage.contextWindow).toMatchObject({ usedTokens: 20, maxTokens: 475000 });
+  });
+
+  it("clears unknown capacity and rejects malformed or stale snapshots without fabricating context", () => {
+    const log = new EventLog();
+    const projection = new ProductProjection("session-1", "epoch");
+    projection.applyEvent(log.push(SessionEventType.TurnStarted, { turnNumber: 1, input: "task" }, { turnId: "t" }));
+    projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, usage, { turnId: "t" }));
+    projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, { ...usage, modelContextWindow: null }, { turnId: "t" }));
+    expect(projection.getSnapshot().usage.contextWindow).toBeNull();
+    projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, usage, { turnId: "stale" }));
+    projection.applyEvent(log.push(SessionEventType.NativeTokenUsageUpdated, { ...usage, last: { ...usage.last, totalTokens: -1 } }, { turnId: "t" }));
+    expect(projection.getSnapshot().usage.contextWindow).toBeNull();
+  });
+});
+
 describe("V4 native waiting observations", () => {
   const nativeTurn = () => {
     const log = new EventLog();

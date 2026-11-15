@@ -4,6 +4,7 @@ import type { CollaborationMode } from "./session.port.js";
 import type { AskUserQuestion } from "../tools/ask-user-question.js";
 import { createSessionId, type SessionId } from "./shared.js";
 import type { TraceContext } from "../tracing/tracer.js";
+import { z } from "zod";
 
 const nativeResponseStreamErrorMessage = "Official Codex could not complete the response stream. Check the API provider and network before sending again.";
 const nativeCodexErrorMessages = {
@@ -91,6 +92,7 @@ export type NativeCodexModelConfig = {
   readonly modelId: string;
   readonly baseUrl: string;
   readonly apiKey: string;
+  readonly contextWindow?: number;
   readonly reasoningEffort?: NativeCodexReasoningEffort;
 } | {
   readonly authMode: "chatgpt";
@@ -101,9 +103,30 @@ export type NativeCodexModelConfig = {
 /** Validates the exact selection against configured providers; errors never trigger fallback. */
 export type NativeCodexModelResolver = (selection: ModelSelection) => NativeCodexModelConfig | Promise<NativeCodexModelConfig>;
 
+const nativeTokenCounterSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const nativeTokenUsageBreakdownSchema = z.object({
+  totalTokens: nativeTokenCounterSchema,
+  inputTokens: nativeTokenCounterSchema,
+  cachedInputTokens: nativeTokenCounterSchema,
+  // 旧版 Codex 未报告 cache-write；只为这一个历史可选字段补零。
+  cacheWriteInputTokens: nativeTokenCounterSchema.default(0),
+  outputTokens: nativeTokenCounterSchema,
+  reasoningOutputTokens: nativeTokenCounterSchema,
+});
+
+/** Only bounded scalar observations cross the native protocol and persistence boundary. */
+export const NativeTokenUsageSnapshotSchema = z.object({
+  last: nativeTokenUsageBreakdownSchema,
+  total: nativeTokenUsageBreakdownSchema,
+  modelContextWindow: nativeTokenCounterSchema.positive().nullable(),
+});
+
+export type NativeTokenUsageSnapshot = z.infer<typeof NativeTokenUsageSnapshotSchema>;
+
 /** Native execution owns model/tool work; Core retains admission and persisted UI events. */
 export type NativeTurnEvent =
   | NativeSubagentUpdate
+  | { type: "tokenUsageUpdated"; tokenUsage: NativeTokenUsageSnapshot }
   | { type: "executionStatus"; status: "waiting" | "retrying" }
   | { type: "textStarted"; itemId: string }
   | { type: "textDelta"; itemId: string; delta: string }

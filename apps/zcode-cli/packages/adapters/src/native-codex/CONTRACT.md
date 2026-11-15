@@ -1,5 +1,16 @@
 # Native Codex adapter
 
+API-provider model configuration carries the existing Registry contextWindow as an
+optional positive safe integer. The frozen per-turn value is sent as the official
+model_context_window at process launch and thread start/resume; absence omits the
+override. Each execution's existing fresh process applies registry edits without
+rewriting TOML or thread identity. Managed ChatGPT catalog placeholder budgets
+are not overrides. Native maximums and compaction policy remain native-owned.
+Only exact current-parent thread/turn tokenUsage updates cross the native port as
+validated bounded scalar snapshots. Last usage is context occupancy; cumulative
+total usage is not. Core owns persistence, cold restoration and desktop/Web usage
+projection; usage observations never imply text/turn or compaction completion.
+
 Resolved video blocks use an explicit local-file text reference, not an invented
 native video/image input. The adapter validates MIME/base64/30 MiB before native
 execution, then writes original bytes in bounded chunks inside the canonical

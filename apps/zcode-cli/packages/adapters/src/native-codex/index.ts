@@ -7,7 +7,7 @@ import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, 
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
 import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
-import { ASK_USER_QUESTION_TOOL_NAME, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, NativeTokenUsageSnapshotSchema, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { admitNativeCodexInput, materializeNativeCodexInput } from "./attachments.js";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
 import { NativeChildTranscriptReader } from "./child-transcript.js";
@@ -88,6 +88,12 @@ function nativeTurnError(value: unknown, fallbackMessage: string, source: "error
   });
 }
 
+function nativeContextWindow(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw new Error("Native Codex model context window must be a positive safe integer. Check the selected model's context configuration.");
+  return value;
+}
+
 /** Convert already-authorized registry facts, never submission-supplied provider configuration. */
 export function resolveNativeCodexModelConfig(selection: ModelSelection, provider: Provider, model: ProviderModel): NativeCodexModelConfig {
   if (selection.providerId !== provider.providerId || selection.modelId !== model.modelId) throw new Error("Native Codex provider/model lookup does not match the selection.");
@@ -98,19 +104,23 @@ export function resolveNativeCodexModelConfig(selection: ModelSelection, provide
   if (api.type !== "openai-responses") throw new Error("Native Codex requires a configured OpenAI Responses provider.");
   if (!subscription && (access.type === "zhipu-account" || !access.apiKey?.trim())) throw new Error("Native Codex requires configured API-key authentication.");
   if (api.headers && Object.keys(api.headers).length) throw new Error("Native Codex does not support this provider's custom headers.");
+  // 订阅目录的预算 1 只是 Registry 占位；API 模型才使用用户已有的上下文字段覆盖原生默认。
+  const contextWindow = subscription ? undefined : nativeContextWindow(model.config.properties.contextWindow);
+  const baseConfig: NativeCodexModelConfig = subscription ? { authMode: "chatgpt", modelId: model.modelId }
+    : { modelId: model.modelId, baseUrl: api.baseUrl, apiKey: access.apiKey, ...(contextWindow === undefined ? {} : { contextWindow }) };
   const level = selection.options?.reasoningLevel;
   if (level === undefined || !model.config.optionSpecs.reasoningLevel.values.includes(level)) throw new Error("Native Codex reasoning level is not supported by the selected model.");
   // 使用 Provider 自己的选项映射；不能把 UI 档位当成 API effort，或静默丢掉其它 body 变更。
   const patch = compileModelOptionMap(model.config.optionSpecs.reasoningLevel.map, "reasoningLevel").evaluate(level);
   const keys = Object.keys(patch);
-  if (!keys.length && level === "disabled") return subscription ? { authMode: "chatgpt", modelId: model.modelId } : { modelId: model.modelId, baseUrl: api.baseUrl, apiKey: access.apiKey };
+  if (!keys.length && level === "disabled") return baseConfig;
   // JsonValue 包含只读数组；先收窄为 unknown，避免 Array.isArray 无法排除 readonly 数组。
   const reasoning: unknown = patch.reasoning;
   if (keys.length !== 1 || !reasoning || Array.isArray(reasoning) || typeof reasoning !== "object" || !("effort" in reasoning) || Object.keys(reasoning).length !== 1 || typeof reasoning.effort !== "string" || !(subscription ? /^[a-z][a-z0-9_-]{0,31}$/u.test(reasoning.effort) : nativeEfforts.has(reasoning.effort))) {
     throw new Error("Native Codex cannot represent the selected model's reasoning option mapping.");
   }
   const reasoningEffort = reasoning.effort as NativeCodexReasoningEffort;
-  return subscription ? { authMode: "chatgpt", modelId: model.modelId, reasoningEffort } : { modelId: model.modelId, baseUrl: api.baseUrl, apiKey: access.apiKey, reasoningEffort };
+  return { ...baseConfig, reasoningEffort };
 }
 
 function nativePermission(permission: ExecuteInput["permission"]) {
@@ -377,7 +387,12 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       if (p.threadId !== threadId) return;
       const incomingTurn = typeof p.turnId === "string" ? p.turnId : record(p.turn).id;
       if (incomingTurn !== turnId) return;
-      if (message.method === "item/agentMessage/delta") {
+      if (message.method === "thread/tokenUsage/updated") {
+        // resume 会先发旧轮用量；只在上述身份校验后接收当前父轮，累计 total 不能当上下文占用。
+        const usage = NativeTokenUsageSnapshotSchema.safeParse(p.tokenUsage);
+        if (!usage.success) throw new Error("Codex returned invalid token usage.");
+        await emit({ type: "tokenUsageUpdated", tokenUsage: usage.data });
+      } else if (message.method === "item/agentMessage/delta") {
         const id = identifier(p.itemId);
         if (typeof p.delta !== "string") throw new Error("Codex returned an invalid text delta.");
         if (completedMessages.has(id)) throw new Error("Codex returned text after item completion.");
@@ -471,6 +486,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       const model = resolvedModel?.modelId ?? this.options.model ?? "gpt-6.1-sol";
       const subscription = resolvedModel?.authMode === "chatgpt";
       const apiModel = resolvedModel?.authMode !== "chatgpt" ? resolvedModel : undefined;
+      const contextWindow = nativeContextWindow(apiModel?.contextWindow);
       const provider = subscription ? "openai" : resolvedModel ? "zcode_api" : this.options.provider ?? "zcode_api";
       const baseUrl = subscription ? undefined : apiModel?.baseUrl ?? this.options.baseUrl;
       const effort = resolvedModel?.reasoningEffort;
@@ -493,6 +509,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
             "-c", `model_providers.${alias}.env_key="CODEX_ZCODE_API_KEY"`,
           ])),
           ...(effort !== undefined ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
+          ...(contextWindow === undefined ? [] : ["-c", `model_context_window=${contextWindow}`]),
           "-c", 'shell_environment_policy.exclude=["CODEX_ZCODE_API_KEY"]',
           "-c", `sandbox_mode=${JSON.stringify(permission.sandbox)}`, "-c", `approval_policy=${JSON.stringify(permission.approvalPolicy)}`, ...configOverrides],
         cwd: workspace, env: subscription ? nativeSubscriptionEnvironment(this.options.env ?? process.env, this.options.codexHome) : { ...(this.options.env ?? process.env), CODEX_HOME: this.options.codexHome, ...(apiModel ? { CODEX_ZCODE_API_KEY: apiModel.apiKey } : {}) },
@@ -525,7 +542,9 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       }
       const additionalContext = nativeCodexTurnContext(turnPreferences, resources.pluginReferenceWarning);
       const settings = { cwd: workspace, model, modelProvider: provider, sandbox: permission.sandbox, approvalPolicy: permission.approvalPolicy,
-        ...(resolvedModel || Object.keys(resourceConfig).length ? { config: { ...resourceConfig, ...(resolvedModel ? { model_reasoning_effort: effort ?? null } : {}) } } : {}) };
+        ...(resolvedModel || Object.keys(resourceConfig).length ? { config: { ...resourceConfig,
+          ...(resolvedModel ? { model_reasoning_effort: effort ?? null } : {}),
+          ...(contextWindow === undefined ? {} : { model_context_window: contextWindow }) } } : {}) };
 
       const mapPath = join(directory, "thread.json");
       let saved: Record<string, unknown> | undefined;

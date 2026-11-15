@@ -1,5 +1,56 @@
 # Native Codex executor
 
+## Selected model context and native usage (2026-11-15)
+
+The existing Provider Registry model `properties.contextWindow` is the single
+configuration source for API-provider native execution. Each admitted turn reads
+the exact selected provider/model and freezes an optional positive safe-integer
+window with its endpoint, authentication and reasoning settings. Invalid provided
+windows fail before dispatch. Omission preserves native configuration. The managed
+ChatGPT catalog's unavailable-budget placeholder is not a model limit and must
+never be sent to Codex; subscription execution keeps native context discovery.
+
+Translate the selected window into invocation-local `model_context_window` at
+process launch and `thread/start` / `thread/resume`. A new process is already owned
+by each execute; this refreshes same-session next-turn model, provider and registry
+edits without mutating Codex TOML, thread identity, canonical input or receipts.
+Do not send `null` to clear this official numeric setting. Do not create a global
+1M default or override native compaction thresholds. Native model maximums and
+effective-window reservations remain authoritative; configured1M may yield a
+smaller reported effective window.
+
+Admit `thread/tokenUsage/updated` only for the exact current parent thread/turn,
+including correctly buffered pre-start notifications. Ignore child, foreign and
+historical resume usage. Validate a bounded scalar snapshot before publishing:
+`last` and `total` hold nonnegative safe-integer token counters, with absent legacy
+cache-write counts normalized to zero; `modelContextWindow` is a positive safe
+integer or null. Core persists an explicit usage observation, not `ModelComplete`.
+Context occupancy uses `last.totalTokens`, never cumulative `total.totalTokens`.
+Session totals use the native absolute snapshot without double-counting repeated
+updates. The effective native window drives the existing usage projection;
+configured raw capacity must not overwrite an observed effective window merely
+because ModelSelected is repeated with unchanged metadata. A real model/config
+change may replace it until the next native observation.
+
+Core keeps the latest validated observation with persisted assistant metadata so
+cold restore reproduces the same usage without inference or historical replay.
+No text completion, running status, retry, permission, compaction-success or
+execution event may be synthesized from a usage update.
+
+```text
+Registry selection -> admission snapshot -> native invocation/thread config
+  -> official current-turn tokenUsage -> adapter validation -> Core persistence
+  -> ProductProjection.usage -> desktop continuous / mobile replayable
+assistant latest usage metadata -> existing cold hydration -> same projection
+```
+
+Acceptance covers differing provider/model windows, same-model next-turn edits,
+missing/invalid windows, subscription placeholder protection, existing thread
+resume and old provider aliases; current/foreign/child/stale/invalid usage; repeat
+snapshots, cache hits, context decreases after compaction and null capacity;
+running desktop projection and mobile/cold reconstruction. Official protocol
+acceptance uses isolated homes, dummy keys and local synthetic SSE only.
+
 Optional Host-owned `codexPrompt` is admitted with the collaboration preference
 through one `resolveTurnPreferences` read per turn. Empty or whitespace-only
 values retain native instructions; nonempty multiline text supplements them

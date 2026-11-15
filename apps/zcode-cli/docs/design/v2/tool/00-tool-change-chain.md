@@ -1,5 +1,14 @@
 # Tool Change Chain Spec
 
+Selected Registry provider/model contextWindow -> frozen native model config ->
+invocation-local official model_context_window on launch/start/resume -> current
+parent tokenUsage notification -> validated NativeTurnEvent -> Core persistence
+and latest assistant metadata -> existing usage projection/cold hydration ->
+desktop continuous and mobile replayable. No tool schema or execution permission
+changes. Managed subscription placeholder budgets are omitted; native clamping
+and compaction remain authoritative. No synthetic ModelComplete or input replay.
+See the selected-model context section of the native executor spec for acceptance.
+
 Resolved video upload → Core persistence → native adapter validation and original
 file materialization under the session lock → explicit turn/start text path →
 native tools with existing approvals. Codex 0.166.0 has no inline video input;

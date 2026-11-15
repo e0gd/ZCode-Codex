@@ -1,4 +1,5 @@
 import type { ExecutionOutputPreview } from "../interfaces/execution.port.js";
+import type { NativeTokenUsageSnapshot } from "../interfaces/native-turn.port.js";
 import type { RuntimeInputPresentation } from "../interfaces/runtime-input-presentation.js";
 /* eslint-disable max-lines -- session event 契约集中在单文件导出，避免 app/agent 协议类型分散后漂移。 */
 // ============================================================
@@ -129,6 +130,7 @@ export const SessionEventType = {
   StreamRecoveryBlocked: "stream_recovery_blocked",
   ModelNetworkStatus: "model_network_status",
   NativeExecutionStatus: "native_execution_status",
+  NativeTokenUsageUpdated: "native_token_usage_updated",
   ModelAnomalyWarning: "model_anomaly_warning",
   NetworkRequestStatus: "network_request_status",
   ModelComplete: "model_complete",
@@ -814,6 +816,9 @@ export interface NativeExecutionStatusPayload {
   status: "waiting" | "retrying";
 }
 
+/** Absolute native thread usage; latest context and cumulative totals are distinct. */
+export type NativeTokenUsageUpdatedPayload = NativeTokenUsageSnapshot;
+
 export type ModelAnomalyWarningCategory =
   | "tool_call_budget"
   | "repeated_tool_call"
@@ -1358,6 +1363,7 @@ export type SessionEventPayload =
   | StreamRecoveryBlockedPayload
   | ModelNetworkStatusPayload
   | NativeExecutionStatusPayload
+  | NativeTokenUsageUpdatedPayload
   | ModelAnomalyWarningPayload
   | NetworkRequestStatusPayload
   | ModelCompletePayload

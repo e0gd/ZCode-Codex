@@ -17,6 +17,7 @@ import type {
   MessagePart,
   MessageWithParts,
   ModelSelection,
+  NativeTokenUsageSnapshot,
   TurnFileChangeSummary,
   TurnInputIntentMetadata,
 } from "@zcode/contracts";
@@ -29,6 +30,7 @@ import {
   CoreErrorType,
   createSessionId,
   ModelErrorCode,
+  NativeTokenUsageSnapshotSchema,
   parseCompletedToolPartMetadata,
   SessionEventType,
   STREAM_RECOVERY_DISCARDED_ERROR_NAME,
@@ -1427,6 +1429,7 @@ function isLegacyCompactMaintenanceInput(
 }
 
 interface TurnOutputCollection {
+  nativeTokenUsage?: NativeTokenUsageSnapshot;
   failure?: {
     type: string;
     message: string;
@@ -1458,6 +1461,7 @@ function collectTurnOutput(options: {
   let index = options.startIndex;
   let resultType: TurnResultForHydration = "success";
   let failure: TurnOutputCollection["failure"];
+  let nativeTokenUsage: NativeTokenUsageSnapshot | undefined;
   // 被 stream recovery 作废的 tail 若是本轮最后一条 assistant，说明恢复请求没有落盘
   //（进程在重发前退出），本轮按 interrupted 收口；后续 assistant 出现则由它决定结果。
   let awaitingStreamRecovery = false;
@@ -1532,6 +1536,8 @@ function collectTurnOutput(options: {
       index += 1;
       continue;
     }
+    const observedUsage = NativeTokenUsageSnapshotSchema.safeParse(message.info.metadata?.nativeTokenUsage);
+    if (observedUsage.success) nativeTokenUsage = observedUsage.data;
     awaitingStreamRecovery =
       message.info.error !== undefined && isPersistedStreamRecoveryDiscard(message.info.error);
     if (
@@ -1623,6 +1629,7 @@ function collectTurnOutput(options: {
     resultType = normalizeTurnResult(resultType, "cancelled");
   }
   return {
+    ...(nativeTokenUsage ? { nativeTokenUsage } : {}),
     ...(failure ? { failure } : {}),
     nextIndex: index,
     resultType,
@@ -1738,6 +1745,7 @@ export function synthesizeEventsFromMessages(
   };
 
   const finishTurn = (input: {
+    nativeTokenUsage?: NativeTokenUsageSnapshot;
     failure?: TurnOutputCollection["failure"];
     fileChanges?: TurnFileChangeSummary;
     turnId: string;
@@ -1748,6 +1756,7 @@ export function synthesizeEventsFromMessages(
     turnEndedAtMs: number;
   }): void => {
     if (input.failure) {
+      if (input.nativeTokenUsage) push(SessionEventType.NativeTokenUsageUpdated, input.nativeTokenUsage, input.turnId, input.turnEndedAtMs);
       // provider 首字前失败只持久化在 assistant.info.error，旧 cold 路径
       // 折成 TurnComplete(error_during_execution)，导致 lastError 的 code/message 全丢。
       // 这里复用 live 的 TurnError 状态机，避免另建 cold-only 错误 reducer。
@@ -1767,7 +1776,7 @@ export function synthesizeEventsFromMessages(
         querySource: "main_turn",
         // 冷恢复曾把合成事件的窗口固定成 20 万，覆盖同一模型在
         // workspace provider registry 中的 1M 能力；这里沿用调用方解析出的当前模型真值。
-        contextWindow,
+        contextWindow: input.nativeTokenUsage?.modelContextWindow ?? contextWindow,
         usage: {
           inputTokens: 0,
           outputTokens: 0,
@@ -1779,6 +1788,8 @@ export function synthesizeEventsFromMessages(
       input.turnId,
       input.turnEndedAtMs,
     );
+    // 合成完成事件只负责既有时间线收口；原生快照随后恢复精确水位与绝对总计。
+    if (input.nativeTokenUsage) push(SessionEventType.NativeTokenUsageUpdated, input.nativeTokenUsage, input.turnId, input.turnEndedAtMs);
     push(
       SessionEventType.TurnComplete,
       {
@@ -1874,6 +1885,7 @@ export function synthesizeEventsFromMessages(
       });
       index = collected.nextIndex;
       finishTurn({
+        nativeTokenUsage: collected.nativeTokenUsage,
         failure: collected.failure,
         turnId,
         resultType: collected.resultType,
@@ -1932,6 +1944,7 @@ export function synthesizeEventsFromMessages(
         });
         index = collected.nextIndex;
         finishTurn({
+          nativeTokenUsage: collected.nativeTokenUsage,
           failure: collected.failure,
           fileChanges: options.fileChangeSummariesByMessageId?.get(String(message.info.id)),
           turnId,
@@ -1977,6 +1990,7 @@ export function synthesizeEventsFromMessages(
       });
       index = collected.nextIndex;
       finishTurn({
+        nativeTokenUsage: collected.nativeTokenUsage,
         failure: collected.failure,
         turnId,
         resultType: collected.resultType,
@@ -2037,6 +2051,7 @@ export function synthesizeEventsFromMessages(
     });
     index = collected.nextIndex;
     finishTurn({
+      nativeTokenUsage: collected.nativeTokenUsage,
       failure: collected.failure,
       fileChanges: options.fileChangeSummariesByMessageId?.get(String(message.info.id)),
       turnId,

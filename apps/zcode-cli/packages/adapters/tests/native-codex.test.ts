@@ -9,7 +9,7 @@ import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProvid
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mock.spawn }));
-import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary } from "../src/native-codex/index.js";
+import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary, resolveNativeCodexModelConfig } from "../src/native-codex/index.js";
 import { CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
@@ -68,6 +68,105 @@ function input(overrides: Partial<Parameters<NativeCodexExecutor["execute"]>[0]>
 }
 const activeParams = { threadId: "thread-1", turnId: "turn-1" };
 const waitingEvent: NativeTurnEvent = { type: "executionStatus", status: "waiting" };
+
+describe("native selected-model context", () => {
+  // 此处只提供翻译器使用的已授权 Registry 字段；Provider 完整性由 Registry 自己验证。
+  function registryFacts(contextWindow: number, subscription = false, disabled = false) {
+    const providerId = subscription ? "chatgpt-subscription" : "provider-a";
+    const selection = { providerId, modelId: "gpt-context", options: { reasoningLevel: disabled ? "disabled" : "high" } };
+    const provider = { providerId, config: { api: { type: "openai-responses", baseUrl: "https://context.example.test/v1" }, access: subscription ? { type: "codex-chatgpt" } : { type: "api-key", apiKey: "dummy-context-key" } } } as Parameters<typeof resolveNativeCodexModelConfig>[1];
+    const model = { modelId: selection.modelId, config: { properties: { contextWindow }, optionSpecs: { reasoningLevel: { values: [selection.options.reasoningLevel], map: disabled ? "{}" : '{"reasoning":{"effort":reasoningLevel}}' } } } } as Parameters<typeof resolveNativeCodexModelConfig>[2];
+    return { selection, provider, model };
+  }
+
+  it.each([false, true])("translates the configured API window, including disabled reasoning (%s)", disabled => {
+    const { selection, provider, model } = registryFacts(1_000_000, false, disabled);
+    expect(resolveNativeCodexModelConfig(selection, provider, model)).toMatchObject({ modelId: selection.modelId, contextWindow: 1_000_000 });
+    const changed = { ...model, config: { ...model.config, properties: { ...model.config.properties, contextWindow: 400_000 } } };
+    expect(resolveNativeCodexModelConfig(selection, provider, changed)).toMatchObject({ contextWindow: 400_000 });
+  });
+
+  it("does not turn the protected subscription catalog's placeholder into a context limit", () => {
+    const { selection, provider, model } = registryFacts(1, true);
+    expect(resolveNativeCodexModelConfig(selection, provider, model)).toEqual({ authMode: "chatgpt", modelId: selection.modelId, reasoningEffort: "high" });
+  });
+
+  it("refreshes startup and resumed context per turn, including same-model edits and clearing the override", async () => {
+    const remote = server(); const { options } = await fixture();
+    let contextWindow: number | undefined = 1_000_000;
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async selection => ({ modelId: selection.modelId, baseUrl: "https://context.example.test/v1", apiKey: "dummy-context-key", reasoningEffort: "high", ...(contextWindow === undefined ? {} : { contextWindow }) }) });
+    const selections = [
+      { providerId: "provider-a", modelId: "gpt-context", options: { reasoningLevel: "high" } },
+      { providerId: "provider-a", modelId: "gpt-context", options: { reasoningLevel: "high" } },
+      { providerId: "provider-b", modelId: "another-model", options: { reasoningLevel: "high" } },
+      { providerId: "provider-b", modelId: "another-model", options: { reasoningLevel: "high" } },
+    ];
+    const windows = [1_000_000, 400_000, 250_000, undefined];
+    for (const [index, selection] of selections.entries()) {
+      contextWindow = windows[index];
+      await executor.execute(input({ inputId: `context-${index}`, modelSelection: selection }));
+    }
+    const threads = remote.calls.filter(m => m.method === "thread/start" || m.method === "thread/resume");
+    expect(threads.map(m => (m.params?.config as Record<string, unknown>).model_context_window)).toEqual(windows);
+    expect(threads.map(m => m.params?.model)).toEqual(selections.map(s => s.modelId));
+    expect(remote.calls.filter(m => m.method === "thread/start")).toHaveLength(1);
+    expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(windows.length);
+    for (const [index, [, args]] of mock.spawn.mock.calls.entries()) {
+      expect(args.filter((arg: string) => arg.startsWith("model_context_window="))).toEqual(windows[index] === undefined ? [] : [`model_context_window=${windows[index]}`]);
+      expect(args.some((arg: string) => arg.startsWith("model_auto_compact_token_limit="))).toBe(false);
+    }
+    expect(threads.at(-1)?.params?.config).not.toHaveProperty("model_context_window");
+  });
+
+  it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid context %s before dispatch", async contextWindow => {
+    server(); const { options } = await fixture();
+    const facts = registryFacts(contextWindow);
+    expect(() => resolveNativeCodexModelConfig(facts.selection, facts.provider, facts.model)).toThrow("context window");
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({ modelId: "gpt-context", baseUrl: "https://context.example.test/v1", apiKey: "dummy-context-key", contextWindow }) });
+    await expect(executor.execute(input({ modelSelection: facts.selection }))).rejects.toThrow("context window");
+    expect(mock.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe("native context usage observations", () => {
+  const counters = { totalTokens: 100_000, inputTokens: 99_000, cachedInputTokens: 80_000, outputTokens: 1_000, reasoningOutputTokens: 0 };
+  const snapshot = { last: counters, total: { ...counters, totalTokens: 2_000_000, inputTokens: 1_980_000, cachedInputTokens: 1_600_000, outputTokens: 20_000 }, modelContextWindow: 828_400 };
+
+  it("admits current-parent usage before the start response, ignoring foreign/child/stale snapshots", async () => {
+    const remote = server((m, emit) => {
+      if (m.method !== "turn/start") return false;
+      for (const ids of [{ threadId: "foreign", turnId: "turn-1" }, { threadId: "child", turnId: "turn-1" }, { ...activeParams, turnId: "old-turn" }]) {
+        emit({ method: "thread/tokenUsage/updated", params: { ...ids, tokenUsage: { privateBody: "must-not-project" } } });
+      }
+      emit({ method: "thread/tokenUsage/updated", params: { ...activeParams, tokenUsage: { ...snapshot, privateBody: "must-not-project" } } });
+      emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+      emit({ method: "thread/tokenUsage/updated", params: { ...activeParams, tokenUsage: { ...snapshot, last: { ...counters, totalTokens: 10_000 }, modelContextWindow: null } } });
+      emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+      return true;
+    });
+    const { executor } = await fixture(); const request = input();
+    await executor.execute(request);
+    const events = request.onEvent.mock.calls.map(([event]) => event).filter(event => event.type === "tokenUsageUpdated");
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual({ type: "tokenUsageUpdated", tokenUsage: { last: { ...counters, cacheWriteInputTokens: 0 }, total: { ...snapshot.total, cacheWriteInputTokens: 0 }, modelContextWindow: 828_400 } });
+    expect(events[1]).toMatchObject({ tokenUsage: { last: { totalTokens: 10_000 }, modelContextWindow: null } });
+    expect(JSON.stringify(events)).not.toContain("must-not-project");
+    expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(1);
+  });
+
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid current-parent counters %s without replaying input", async invalid => {
+    const remote = server((m, emit) => {
+      if (m.method !== "turn/start") return false;
+      emit({ id: m.id, result: { turn: { id: "turn-1" } } });
+      emit({ method: "thread/tokenUsage/updated", params: { ...activeParams, tokenUsage: { ...snapshot, last: { ...counters, totalTokens: invalid } } } });
+      return true;
+    });
+    const { executor } = await fixture(); const request = input();
+    await expect(executor.execute(request)).rejects.toThrow("invalid token usage");
+    expect(request.onEvent.mock.calls.some(([event]) => event.type === "tokenUsageUpdated")).toBe(false);
+    expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(1);
+  });
+});
 
 describe("native waiting visibility", () => {
   it("does not dispatch input cancelled while the waiting observation is being persisted", async () => {

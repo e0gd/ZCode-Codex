@@ -35,6 +35,7 @@ import type {
 } from "./stream-recovery.events.js";
 import { SessionEventType as EventTypes } from "./session.events.js";
 import { getModelUsageContextTokens } from "../model/index.js";
+import { NativeTokenUsageSnapshotSchema } from "../interfaces/native-turn.port.js";
 import { parseCheckpointCreatedPayload, parseRewindTriggeredPayload } from "../rewind/index.js";
 import {
   GOAL_COMPLETION_VERIFICATION_QUERY_SOURCE,
@@ -195,6 +196,15 @@ export class EventReducer {
         totalTokenCount: p.totalTokenCount + payload.tokenCount,
         updatedAt: e.timestamp,
       };
+    },
+
+    [EventTypes.NativeTokenUsageUpdated]: (p, e) => {
+      const parsed = NativeTokenUsageSnapshotSchema.safeParse(e.payload);
+      if (!parsed.success) return p;
+      // 原生 total 是整个 thread 的累计消耗，不能冒充本次上下文或重复相加。
+      return { ...p, contextUsed: parsed.data.last.totalTokens,
+        contextWindow: parsed.data.modelContextWindow ?? 0,
+        totalTokenCount: parsed.data.total.totalTokens, updatedAt: e.timestamp };
     },
 
     [EventTypes.ModelComplete]: (p, e) => {

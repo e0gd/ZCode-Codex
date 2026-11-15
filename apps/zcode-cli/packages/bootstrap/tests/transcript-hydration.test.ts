@@ -137,6 +137,36 @@ function reduce(messages: MessageWithParts[]) {
 }
 
 describe("transcript→event 合成", () => {
+  it.each([false, true])("restores native effective context and absolute totals from bounded assistant metadata (failure=%s)", failure => {
+    const tokenUsage = {
+      last: { inputTokens: 100, cachedInputTokens: 80, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 2, totalTokens: 110 },
+      total: { inputTokens: 100000, cachedInputTokens: 80000, cacheWriteInputTokens: 500, outputTokens: 20000, reasoningOutputTokens: 4000, totalTokens: 120000 },
+      modelContextWindow: 828400,
+    };
+    const user = userMessage("native-u", "long task", 1000);
+    const assistant = assistantMessage("native-a", "native-u", "answer", 1100);
+    assistant.info.metadata = { nativeTokenUsage: tokenUsage };
+    if (failure && assistant.info.role === "assistant") assistant.info.error = { name: "Error", data: { message: "Native turn failed" } };
+    const events = synthesizeEventsFromMessages([user, assistant], { sessionId: "s1", contextWindow: 1000000 });
+    expect(events.filter(event => event.type === SessionEventType.NativeTokenUsageUpdated).map(event => event.payload)).toEqual([tokenUsage]);
+    const cold = new ProductProjection("s1", "cold");
+    for (const event of events) cold.applyEvent(event);
+    expect(cold.getSnapshot().usage).toEqual({
+      contextWindow: { usedTokens: 110, maxTokens: 828400, autoCompactThresholdTokens: null },
+      cumulative: { inputTokens: 100000, outputTokens: 20000, cacheReadTokens: 80000, cacheWriteTokens: 500 },
+    });
+    cold.applyEvent({ ...events.at(-1)!, sequenceNumber: events.length + 1, type: SessionEventType.ModelSelected,
+      payload: { modelSelection: { providerId: "p", modelId: "m" }, contextWindow: 1000000 } });
+    expect(cold.getSnapshot().usage.contextWindow?.maxTokens).toBe(828400);
+  });
+
+  it("ignores malformed native usage metadata during cold reconstruction", () => {
+    const assistant = assistantMessage("bad-native-a", "bad-native-u", "answer", 1100);
+    assistant.info.metadata = { nativeTokenUsage: { modelContextWindow: 1000000, last: { totalTokens: -1 } } };
+    const events = synthesizeEventsFromMessages([userMessage("bad-native-u", "task", 1000), assistant], { sessionId: "s1" });
+    expect(events.some(event => event.type === SessionEventType.NativeTokenUsageUpdated)).toBe(false);
+  });
+
   it("preserves frozen native assistant model metadata in live and cold rows", () => {
     const messages: MessageWithParts[] = [];
     const selections = [

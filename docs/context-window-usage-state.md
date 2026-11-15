@@ -9,6 +9,30 @@ CLI usage events -> ProductProjection.usage -> snapshot/delta
 
 `V4ComposerToolbar` 读取 `snapshot.usage.contextWindow` 展示使用量。UI 不本地累加 token，也不从旧 task stream 拼 usage；恢复后以 snapshot 覆盖。
 
+## Native Codex
+
+Codex 项目沿用模型管理的 `properties.contextWindow`。所选 API 服务商、模型的
+容量随每轮配置冻结，传给官方进程及 thread/start、thread/resume 的
+`model_context_window`；修改当前模型容量在下一轮生效，不改 Codex 配置文件。
+受管 ChatGPT 订阅目录的预算占位值不参与覆盖。压缩策略及模型最大窗口由原生
+Codex 决定，配置容量与最终有效窗口可能不同。
+
+原生当前父线程、当前轮的 `thread/tokenUsage/updated` 经严格数字验证后，
+由 Core 发布并持久化 `NativeTokenUsageUpdated`。context used 来自
+`last.totalTokens`，max 来自原生 `modelContextWindow`；未知容量显示 null。
+`total` 是原生线程的累计用量，按绝对值投影，不能反复相加或当成当前上下文。
+相同原始配置的重复 ModelSelected 不覆盖已观测的原生有效窗口。
+
+最新有界快照随 assistant metadata 保存，冷恢复通过原有 hydration 重建同一事实。
+usage 不表示正文、轮次或压缩完成，不改变 running/retry 状态。桌面持续推送与
+手机网页快照恢复沿同一 usage 投影，无需客户端新增设置或本地估算。
+
+```text
+Registry contextWindow -> native launch/start/resume -> current-turn tokenUsage
+  -> Core observation + assistant metadata -> ProductProjection.usage
+  -> desktop continuous / web-remote-replayable
+```
+
 ## compact 后冷恢复
 
 Todo123：冷恢复按 `runtime.getSessionModelSelection() ?? record.restoredModelSelection`

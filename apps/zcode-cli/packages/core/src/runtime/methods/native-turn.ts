@@ -11,10 +11,11 @@ import type {
   NativeTurnApproval,
   NativeSubagentUpdate,
   NativeSubagentItem,
+  NativeTokenUsageSnapshot,
   ExecutionOutputPreview,
 } from "@zcode/contracts";
 import type { AgentRuntimeInternal } from "../internal.js";
-import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { linkAbortSignal } from "../../tool/executor/timeout.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -61,6 +62,7 @@ export async function executeNativeTurn(
     modelId: input.modelSelection.modelId as Model["modelId"],
   } : undefined;
   let streamedText = "";
+  let nativeTokenUsage: NativeTokenUsageSnapshot | undefined;
   let textSegment: { partId: ReturnType<typeof createPartId>; itemId: string; text: string; startedAt: number } | undefined;
   const startedTextItems = new Set<string>();
   const completedTextItems = new Set<string>();
@@ -271,7 +273,15 @@ export async function executeNativeTurn(
       permission,
       onEvent: async (event) => {
         input.signal.throwIfAborted();
-        if (event.type === "executionStatus") {
+        if (event.type === "tokenUsageUpdated") {
+          const usage = NativeTokenUsageSnapshotSchema.parse(event.tokenUsage);
+          if (isDeepStrictEqual(nativeTokenUsage, usage)) return;
+          nativeTokenUsage = usage;
+          // 快照既用于运行中 meter，也随 assistant 持久化；不伪造模型完成或压缩成功。
+          await this.persistAssistantMessage(assistantMessageId, input.userMessageId, created,
+            { nativeTokenUsage }, input.traceContext, modelIdentity as Model | undefined);
+          await emit(SessionEventType.NativeTokenUsageUpdated, nativeTokenUsage);
+        } else if (event.type === "executionStatus") {
           // 官方重试此前仅缓存错误，桌面和网页均无可见事实；不把状态伪装成模型正文。
           if (event.status !== "waiting" && event.status !== "retrying") throw new Error("Invalid native execution status");
           await emit(SessionEventType.NativeExecutionStatus, { status: event.status });
@@ -404,7 +414,7 @@ export async function executeNativeTurn(
       assistantMessageId,
       input.userMessageId,
       created,
-      { completed: Date.now(), finish: "stop" },
+      { completed: Date.now(), finish: "stop", ...(nativeTokenUsage ? { nativeTokenUsage } : {}) },
       input.traceContext,
       modelIdentity as Model | undefined,
     );
@@ -508,6 +518,7 @@ export async function executeNativeTurn(
       {
         completed: Date.now(),
         finish: input.signal.aborted ? "cancelled" : "error",
+        ...(nativeTokenUsage ? { nativeTokenUsage } : {}),
         // 冷恢复按 error 而非 finish 识别取消；只保存固定安全文本，不持久化第三方错误。
         error: input.signal.aborted
           ? { name: "AbortError", data: { turnResult: "cancelled", message: "Native turn cancelled" } }

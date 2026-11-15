@@ -21,7 +21,7 @@ export const identifier = (value: unknown): string => {
 };
 export type RpcMessage = { method: string; params: RecordValue; id?: string | number };
 export const nativeToolTypes = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "subAgentActivity", "webSearch", "imageView", "imageGeneration"]);
-const nativeDeliveryMethods = new Set(["item/agentMessage/delta", "turn/started", "turn/completed", "error"]);
+const nativeDeliveryMethods = new Set(["item/agentMessage/delta", "thread/tokenUsage/updated", "turn/started", "turn/completed", "error"]);
 
 /** 只过滤从未被消费的通知；child 关系可能仍在前面的队列里，不能提前按 membership 丢弃。 */
 export function consumesNativeNotification(message: RpcMessage, parentThreadId: string): boolean {

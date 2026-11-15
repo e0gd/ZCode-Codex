@@ -61,6 +61,7 @@ import {
   CREATE_WORKFLOW_TOOL_NAME,
   CoreErrorType,
   ModelErrorCode,
+  NativeTokenUsageSnapshotSchema,
   SessionEventType,
   getModelUsageContextTokens,
 } from "@zcode/contracts";
@@ -267,6 +268,9 @@ interface ContextWindowProjectionState {
   maxTokens: number | null;
   touchedByEvent: boolean;
   usedTokens: number;
+  configuredSelectionKey?: string;
+  configuredMaxTokens?: number | null;
+  nativeObserved?: boolean;
 }
 
 export interface SessionSubagentsSeed {
@@ -1488,6 +1492,8 @@ export class ProductProjection {
           || (status !== "waiting" && status !== "retrying")) return [];
         return [{ op: "state.updated", patch: this.controlPatch({ nativeExecutionStatus: { status, at: this.ms(event) } }) }];
       }
+      case SessionEventType.NativeTokenUsageUpdated:
+        return this.onNativeTokenUsageUpdated(event);
       case SessionEventType.StreamRecoveryStarted:
         return this.onStreamRecoveryStarted(event);
       case SessionEventType.StreamRecoveryTailDiscarded:
@@ -2075,6 +2081,7 @@ export class ProductProjection {
   private onSessionCreated(event: SessionEvent): ConversationDelta[] {
     const payload = event.payload as { contextWindow?: number };
     this.contextWindowState.maxTokens = payload.contextWindow ?? null;
+    this.contextWindowState.configuredMaxTokens = payload.contextWindow ?? null;
     // draft 语义：会话实体已存在、无 row；phase 保持 draft，无可见 delta。
     return [];
   }
@@ -4852,12 +4859,29 @@ export class ProductProjection {
     const thoughtLevels = payload.supportedThoughtLevels
       ? [...payload.supportedThoughtLevels]
       : prev.thoughtLevels;
-    const contextWindow =
+    const selectedContextWindow =
       payload.contextWindow === null
         ? null
         : payload.contextWindow !== undefined
           ? positiveInteger(payload.contextWindow, 0) || undefined
           : undefined;
+    const selectionKey = JSON.stringify([provider, model]);
+    if (this.contextWindowState.configuredSelectionKey === undefined) {
+      this.contextWindowState.configuredSelectionKey = selectionKey;
+    }
+    // 原生有效预算可能小于 registry 原始容量；重复选型不能把已观测值改回 raw 1M。
+    const retainNativeWindow = this.contextWindowState.nativeObserved &&
+      this.contextWindowState.configuredSelectionKey === selectionKey &&
+      selectedContextWindow !== undefined &&
+      this.contextWindowState.configuredMaxTokens === selectedContextWindow;
+    const contextWindow = retainNativeWindow ? undefined : selectedContextWindow;
+    if (prev.provider !== provider || prev.model !== model || contextWindow !== undefined) {
+      this.contextWindowState.nativeObserved = false;
+    }
+    if (selectedContextWindow !== undefined) {
+      this.contextWindowState.configuredSelectionKey = selectionKey;
+      this.contextWindowState.configuredMaxTokens = selectedContextWindow;
+    }
     // Bug 原因：旧事件只更新 config，runtime 虽已切到新模型，历史 usage 的 maxTokens
     // 仍停在源模型，直到下一次 ModelComplete 才偶然校准。窗口属于已应用模型能力，
     // 必须在同一个 ModelSelected 中提交；usedTokens 仍保留历史上下文事实。
@@ -4947,6 +4971,31 @@ export class ProductProjection {
         },
       },
     ];
+  }
+
+  private onNativeTokenUsageUpdated(event: SessionEvent): ConversationDelta[] {
+    const parsed = NativeTokenUsageSnapshotSchema.safeParse(event.payload);
+    if (!parsed.success) return [];
+    if (event.turnId !== undefined && this.currentTurnId !== null && String(event.turnId) !== this.currentTurnId) return [];
+    const usage = parsed.data;
+    this.contextWindowState.maxTokens = usage.modelContextWindow;
+    this.contextWindowState.usedTokens = usage.last.totalTokens;
+    this.contextWindowState.touchedByEvent = true;
+    this.contextWindowState.nativeObserved = true;
+    // total 是 Codex thread 的绝对累计值；重复通知/回放不能再次加到账单或 turn 输出。
+    return [{ op: "state.updated", patch: { usage: {
+      contextWindow: usage.modelContextWindow === null ? null : {
+        usedTokens: usage.last.totalTokens,
+        maxTokens: usage.modelContextWindow,
+        autoCompactThresholdTokens: null,
+      },
+      cumulative: {
+        inputTokens: usage.total.inputTokens,
+        outputTokens: usage.total.outputTokens,
+        cacheReadTokens: usage.total.cachedInputTokens,
+        cacheWriteTokens: usage.total.cacheWriteInputTokens,
+      },
+    } } }];
   }
 
   private onModelComplete(event: SessionEvent): ConversationDelta[] {

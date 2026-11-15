@@ -148,6 +148,34 @@ function fixture(nativeTurnExecutor: NativeTurnExecutor, deps: Partial<AgentRunt
 
 const TOOL_ID = "codex-item-42";
 
+describe("native context usage observations", () => {
+  it("persists the latest native snapshot while running and retains it on completion without synthesizing model completion", async () => {
+    const gate = Promise.withResolvers<void>();
+    const observed = Promise.withResolvers<void>();
+    const tokenUsage = {
+      last: { inputTokens: 100, cachedInputTokens: 80, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 2, totalTokens: 110 },
+      total: { inputTokens: 100000, cachedInputTokens: 80000, cacheWriteInputTokens: 0, outputTokens: 20000, reasoningOutputTokens: 4000, totalTokens: 120000 },
+      modelContextWindow: 828400,
+    };
+    const store = createRecordingMessageStore();
+    const { runtime, eventStore, sessionId } = fixture({ async execute(input) {
+      await input.onEvent({ type: "tokenUsageUpdated", tokenUsage });
+      await input.onEvent({ type: "tokenUsageUpdated", tokenUsage });
+      observed.resolve(); await gate.promise;
+      return { text: "", threadId: "thread", toolCallCount: 0 };
+    } }, { sessionStore: store as unknown as SessionStorePort });
+    const pending = runtime.executeTurn("fixture");
+    await observed.promise;
+    const events = await eventStore.getEvents(sessionId);
+    expect(events.filter(event => event.type === SessionEventType.NativeTokenUsageUpdated).map(event => event.payload)).toEqual([tokenUsage]);
+    expect(events.some(event => event.type === SessionEventType.ModelComplete || event.type === SessionEventType.ModelStreaming)).toBe(false);
+    expect(new EventReducer().reduce(events)).toMatchObject({ status: "running", contextUsed: 110, contextWindow: 828400 });
+    expect(store.savedMessages.filter(message => message.role === "assistant").at(-1)?.metadata).toMatchObject({ nativeTokenUsage: tokenUsage });
+    gate.resolve(); await pending;
+    expect(store.savedMessages.filter(message => message.role === "assistant").at(-1)?.metadata).toMatchObject({ nativeTokenUsage: tokenUsage });
+  });
+});
+
 describe("native waiting observations", () => {
   it("persists safe waiting/retry facts before any text without creating assistant content", async () => {
     const gate = Promise.withResolvers<void>();

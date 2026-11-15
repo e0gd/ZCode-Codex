@@ -8,6 +8,7 @@ import type { SessionEvent } from "../src/events/session.events.js";
 import { createSessionEvent } from "../src/events/session.events.js";
 import { CompactTrigger } from "../src/compact/index.js";
 import { RewindScope, RewindStrategy } from "../src/rewind/index.js";
+import { NativeTokenUsageSnapshotSchema } from "../src/interfaces/native-turn.port.js";
 import type {
   MessageId,
   PartId,
@@ -27,6 +28,38 @@ describe("EventReducer", () => {
 
   beforeEach(() => {
     reducer = new EventReducer();
+  });
+
+  describe("native token usage observations", () => {
+    const usage = {
+      last: { inputTokens: 120, cachedInputTokens: 100, cacheWriteInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 2, totalTokens: 125 },
+      total: { inputTokens: 9000, cachedInputTokens: 7000, cacheWriteInputTokens: 100, outputTokens: 1000, reasoningOutputTokens: 200, totalTokens: 10000 },
+      modelContextWindow: 828400,
+    };
+
+    it("uses latest occupancy and absolute totals without changing execution state or double counting", () => {
+      const events = [
+        createSessionEvent(SessionEventType.TurnStarted, sessionId, { turnNumber: 1, input: "long task" }),
+        createSessionEvent(SessionEventType.NativeTokenUsageUpdated, sessionId, usage),
+        createSessionEvent(SessionEventType.NativeTokenUsageUpdated, sessionId, usage),
+      ];
+      const projected = reducer.reduce(events);
+      expect(projected).toMatchObject({ contextUsed: 125, contextWindow: 828400, totalTokenCount: 10000, status: "running" });
+      const compacted = reducer.apply(projected, createSessionEvent(SessionEventType.NativeTokenUsageUpdated, sessionId, {
+        ...usage, last: { ...usage.last, inputTokens: 15, totalTokens: 20 }, modelContextWindow: null,
+      }));
+      expect(compacted).toMatchObject({ contextUsed: 20, contextWindow: 0, totalTokenCount: 10000, status: "running" });
+    });
+
+    it("normalizes only the missing legacy cache-write counter and rejects malformed scalar counts", () => {
+      const { cacheWriteInputTokens: _cacheWriteInputTokens, ...legacyLast } = usage.last;
+      expect(NativeTokenUsageSnapshotSchema.parse({ ...usage, last: legacyLast }).last.cacheWriteInputTokens).toBe(0);
+      for (const value of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(NativeTokenUsageSnapshotSchema.safeParse({ ...usage, last: { ...usage.last, totalTokens: value } }).success).toBe(false);
+      }
+      expect(NativeTokenUsageSnapshotSchema.safeParse({ ...usage, modelContextWindow: 0 }).success).toBe(false);
+      expect(NativeTokenUsageSnapshotSchema.safeParse({ ...usage, modelContextWindow: undefined }).success).toBe(false);
+    });
   });
 
   describe("reduce", () => {

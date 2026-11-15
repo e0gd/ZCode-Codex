@@ -1,4 +1,4 @@
-import type { RuntimeInputPresentation } from "@zcode/contracts";
+import type { NativeTokenUsageSnapshot, RuntimeInputPresentation } from "@zcode/contracts";
 import { createModelId, createModelProviderId } from "@zcode/contracts";
 import { SessionEventType, createPartId, traceContextToLogContext } from "../deps.js";
 import { withConversationQuotes } from "../helpers/conversation-quotes.js";
@@ -295,6 +295,7 @@ export async function persistAssistantMessage(
         error?: { name: string; data?: Record<string, unknown> };
         finish?: string;
         tokens?: ReturnType<typeof toTokenUsageInfo>;
+        nativeTokenUsage?: NativeTokenUsageSnapshot;
       }
     | undefined,
   traceContext: TraceContext,
@@ -337,6 +338,7 @@ export async function persistAssistantMessage(
       },
       cost: 0,
       tokens: update?.tokens ?? emptyTokenUsageInfo(),
+      ...(update?.nativeTokenUsage ? { metadata: { nativeTokenUsage: update.nativeTokenUsage } } : {}),
       finish: update?.finish,
       semantics: {
         origin: "agent_runtime",

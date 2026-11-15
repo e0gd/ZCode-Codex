@@ -184,6 +184,7 @@ const TRANSCRIPT_DERIVED_EVENT_TYPES = new Set<string>([
   SessionEventType.ModelSelected,
   SessionEventType.ModelStreaming,
   SessionEventType.ModelComplete,
+  SessionEventType.NativeTokenUsageUpdated,
   SessionEventType.ToolCallScheduled,
   SessionEventType.ToolCallStarted,
   SessionEventType.ToolCallResult,
