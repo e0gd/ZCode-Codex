@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,14 +8,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeTurnApproval, NativeTurnEvent } from "@zcode/contracts";
 import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 
-const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
-vi.mock("node:child_process", () => ({ spawn: mock.spawn }));
+const mock = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
+vi.mock("node:child_process", () => ({ spawn: mock.spawn, execFile: mock.execFile }));
 import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary, resolveNativeCodexModelConfig } from "../src/native-codex/index.js";
 import { CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
 const roots: string[] = [];
-afterEach(async () => { mock.spawn.mockReset(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+afterEach(async () => { mock.spawn.mockReset(); mock.execFile.mockReset(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 function server(custom?: (message: Message, emit: (message: Message) => void) => boolean) {
   const calls: Message[] = [];
@@ -93,6 +94,18 @@ describe("native selected-model context", () => {
 
   it("refreshes startup and resumed context per turn, including same-model edits and clearing the override", async () => {
     const remote = server(); const { options } = await fixture();
+    await writeFile(options.binaryPath, "fixture executable identity");
+    const known = { slug: "gpt-context", context_window: 272_000, max_context_window: 272_000, effective_context_window_percent: 95, model_messages: { instructions_template: "native prompt" }, auto_compact_token_limit: 123_000 };
+    const unrelated = { slug: "unrelated", context_window: 128_000, max_context_window: 128_000 };
+    mock.execFile.mockImplementation((_binary, _args, _options, cb) => cb(null, JSON.stringify({ models: [known, unrelated] }), ""));
+    const spawn = mock.spawn.getMockImplementation()!;
+    const catalogs: Array<{ path: string; value: { models: Array<Record<string, unknown>> } } | undefined> = [];
+    mock.spawn.mockImplementation((binary, args: string[], options) => {
+      const arg = args.find(value => value.startsWith("model_catalog_json="));
+      const path = arg ? JSON.parse(arg.slice("model_catalog_json=".length)) as string : undefined;
+      catalogs.push(path ? { path, value: JSON.parse(readFileSync(path, "utf8")) } : undefined);
+      return spawn(binary, args, options);
+    });
     let contextWindow: number | undefined = 1_000_000;
     const executor = new NativeCodexExecutor({ ...options, resolveModel: async selection => ({ modelId: selection.modelId, baseUrl: "https://context.example.test/v1", apiKey: "dummy-context-key", reasoningEffort: "high", ...(contextWindow === undefined ? {} : { contextWindow }) }) });
     const selections = [
@@ -116,6 +129,24 @@ describe("native selected-model context", () => {
       expect(args.some((arg: string) => arg.startsWith("model_auto_compact_token_limit="))).toBe(false);
     }
     expect(threads.at(-1)?.params?.config).not.toHaveProperty("model_context_window");
+    expect(mock.execFile).toHaveBeenCalledTimes(1);
+    expect(mock.execFile.mock.calls[0]?.[1]).toEqual(["debug", "models", "--bundled"]);
+    expect(catalogs.map((entry, index) => entry?.value.models.find(model => model.slug === selections[index]?.modelId)?.max_context_window)).toEqual(windows);
+    expect(catalogs[0]?.value.models).toEqual([{ ...known, context_window: 1_000_000, max_context_window: 1_000_000 }, unrelated]);
+    expect(catalogs[2]?.value.models.find(model => model.slug === "another-model")).toMatchObject({ context_window: 250_000, max_context_window: 250_000, effective_context_window_percent: 95, experimental_supported_tools: [] });
+    expect(catalogs[2]?.value.models.find(model => model.slug === known.slug)).toEqual(known);
+    expect(threads.map(m => (m.params?.config as Record<string, unknown>).model_catalog_json)).toEqual(catalogs.map(entry => entry?.path));
+    for (const entry of catalogs) if (entry) await expect(readFile(entry.path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reports an invalid offline catalog before starting an official turn", async () => {
+    server(); const { options } = await fixture();
+    await writeFile(options.binaryPath, "incompatible fixture");
+    mock.execFile.mockImplementation((_binary, _args, _options, cb) => cb(null, '{"models":[]}', ""));
+    const { selection } = registryFacts(1_000_000);
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({ modelId: selection.modelId, baseUrl: "https://context.example.test/v1", apiKey: "dummy", contextWindow: 1_000_000 }) });
+    await expect(executor.execute(input({ modelSelection: selection }))).rejects.toMatchObject({ code: "NATIVE_CODEX_MODEL_CATALOG_UNAVAILABLE" });
+    expect(mock.spawn).not.toHaveBeenCalled();
   });
 
   it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid context %s before dispatch", async contextWindow => {

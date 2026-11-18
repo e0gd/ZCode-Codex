@@ -11,11 +11,16 @@ CLI usage events -> ProductProjection.usage -> snapshot/delta
 
 ## Native Codex
 
-Codex 项目沿用模型管理的 `properties.contextWindow`。所选 API 服务商、模型的
-容量随每轮配置冻结，传给官方进程及 thread/start、thread/resume 的
-`model_context_window`；修改当前模型容量在下一轮生效，不改 Codex 配置文件。
-受管 ChatGPT 订阅目录的预算占位值不参与覆盖。压缩策略及模型最大窗口由原生
-Codex 决定，配置容量与最终有效窗口可能不同。
+Codex 项目沿用模型管理的 `properties.contextWindow`。API Key 的 Responses
+模型容量随轮冻结；Native Codex adapter 使用官方二进制离线导出的目录，
+把所选模型的 `context_window` 和 `max_context_window` 替换为该容量。
+目录在 session 进程锁内生成，随进程启动和 thread/start、thread/resume 生效，
+并在该轮结束时清理。导出的目录用于保留模板、能力、可用比例和压缩策略。
+未知 API model ID 使用通用模型说明，不借用其他模型的专有工具或能力。
+加载失败在发送输入前报错；未配置容量或使用受管 ChatGPT 订阅时不生成目录。
+
+模型设置展示配置容量。会话占用展示原生 Codex 报回的有效窗口，例如
+1,000,000 × 95% = 950,000。原生保留可用比例与压缩策略，服务商仍可拒绝超过其实际容量的请求。
 
 原生当前父线程、当前轮的 `thread/tokenUsage/updated` 经严格数字验证后，
 由 Core 发布并持久化 `NativeTokenUsageUpdated`。context used 来自
@@ -28,7 +33,8 @@ usage 不表示正文、轮次或压缩完成，不改变 running/retry 状态�
 手机网页快照恢复沿同一 usage 投影，无需客户端新增设置或本地估算。
 
 ```text
-Registry contextWindow -> native launch/start/resume -> current-turn tokenUsage
+Registry contextWindow -> turn-local model catalog + native launch/start/resume
+  -> current-turn tokenUsage
   -> Core observation + assistant metadata -> ProductProjection.usage
   -> desktop continuous / web-remote-replayable
 ```

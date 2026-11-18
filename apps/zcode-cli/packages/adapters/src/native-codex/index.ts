@@ -10,6 +10,7 @@ import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeN
 import { ASK_USER_QUESTION_TOOL_NAME, NativeTokenUsageSnapshotSchema, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { admitNativeCodexInput, materializeNativeCodexInput } from "./attachments.js";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
+import { nativeContextWindow, prepareNativeContextCatalog } from "./context-catalog.js";
 import { NativeChildTranscriptReader } from "./child-transcript.js";
 import { generateNativeCodexTitle } from "./title.js";
 import { acquireNativeProcessLock, type NativeProcessLock } from "./process-lock.js";
@@ -86,12 +87,6 @@ function nativeTurnError(value: unknown, fallbackMessage: string, source: "error
     nativeErrorSource: source, nativeErrorInherited: false,
     ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
   });
-}
-
-function nativeContextWindow(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw new Error("Native Codex model context window must be a positive safe integer. Check the selected model's context configuration.");
-  return value;
 }
 
 /** Convert already-authorized registry facts, never submission-supplied provider configuration. */
@@ -221,6 +216,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
   }
   private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, turnPreferences: Readonly<NativeCodexTurnPreferences>, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
     let connection: CodexConnection | undefined;
+    let catalogPath: string | undefined;
     const permission = nativePermission(input.permission);
     let threadId = "";
     let turnId = "";
@@ -496,6 +492,8 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         const url = new URL(baseUrl);
         if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Native Codex base URL must not contain credentials or query parameters.");
       }
+      catalogPath = await prepareNativeContextCatalog(this.options, model, contextWindow, directory, input.signal, atomicWrite);
+      input.signal.throwIfAborted();
       const providerAliases = apiModel ? [...new Set(["zcode_api", "zcode_selected", provider])] : [provider];
       const connect = async (activeProvider: string) => {
       await lock.beforeSpawn();
@@ -509,7 +507,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
             "-c", `model_providers.${alias}.env_key="CODEX_ZCODE_API_KEY"`,
           ])),
           ...(effort !== undefined ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
-          ...(contextWindow === undefined ? [] : ["-c", `model_context_window=${contextWindow}`]),
+          ...(catalogPath ? ["-c", `model_context_window=${contextWindow}`, "-c", `model_catalog_json=${JSON.stringify(catalogPath)}`] : []),
           "-c", 'shell_environment_policy.exclude=["CODEX_ZCODE_API_KEY"]',
           "-c", `sandbox_mode=${JSON.stringify(permission.sandbox)}`, "-c", `approval_policy=${JSON.stringify(permission.approvalPolicy)}`, ...configOverrides],
         cwd: workspace, env: subscription ? nativeSubscriptionEnvironment(this.options.env ?? process.env, this.options.codexHome) : { ...(this.options.env ?? process.env), CODEX_HOME: this.options.codexHome, ...(apiModel ? { CODEX_ZCODE_API_KEY: apiModel.apiKey } : {}) },
@@ -544,7 +542,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       const settings = { cwd: workspace, model, modelProvider: provider, sandbox: permission.sandbox, approvalPolicy: permission.approvalPolicy,
         ...(resolvedModel || Object.keys(resourceConfig).length ? { config: { ...resourceConfig,
           ...(resolvedModel ? { model_reasoning_effort: effort ?? null } : {}),
-          ...(contextWindow === undefined ? {} : { model_context_window: contextWindow }) } } : {}) };
+          ...(catalogPath ? { model_context_window: contextWindow, model_catalog_json: catalogPath } : {}) } } : {}) };
 
       const mapPath = join(directory, "thread.json");
       let saved: Record<string, unknown> | undefined;
@@ -622,6 +620,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       await questions.settled();
       input.signal.removeEventListener("abort", onAbort);
       connection?.close();
+      if (catalogPath) await rm(catalogPath, { force: true });
     }
   }
 }

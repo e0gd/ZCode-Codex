@@ -16,6 +16,10 @@ Preview 3 includes summarized session titles (`c40d750a`), readable encoded chil
 
 The standard Windows package embeds the same seven 16–256 px, 32-bit icon frames as upstream. The blurred 32×32, low-color icon came from a separately created local portable launcher; its desktop shortcuts were corrected locally. That launcher and shortcut adjustment are outside Git and do not represent a new Release feature.
 
+## Context window for API providers
+
+In **Settings → Manage Models**, set the context window for the selected Responses API provider and model. On the next turn, ZCode applies that capacity to Codex using a session-local model catalog. The usage indicator reports Codex's usable window: a configured 1,000,000 typically shows 950,000 with Codex's 95% budget. This controls local budgeting; the API provider still enforces its own limit. ChatGPT subscription sessions keep the official model catalog and limits.
+
 ## Build from source
 
 Use the Node.js and pnpm versions in `mise.toml`:

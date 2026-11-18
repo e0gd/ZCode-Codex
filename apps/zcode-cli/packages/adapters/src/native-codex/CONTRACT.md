@@ -1,11 +1,17 @@
 # Native Codex adapter
 
-API-provider model configuration carries the existing Registry contextWindow as an
-optional positive safe integer. The frozen per-turn value is sent as the official
-model_context_window at process launch and thread start/resume; absence omits the
-override. Each execution's existing fresh process applies registry edits without
-rewriting TOML or thread identity. Managed ChatGPT catalog placeholder budgets
-are not overrides. Native maximums and compaction policy remain native-owned.
+Responses API model configuration carries the existing Registry contextWindow as an
+optional positive safe integer. When present, the adapter uses `codex debug models
+--bundled` offline against the installed binary to preserve model metadata, and
+materializes a private session catalog under the existing process lock. It replaces
+the selected model's nominal and maximum window (copies matching metadata for an
+alias, or adds a conservative generic entry for an unknown model). The selected
+capacity and catalog path apply at process launch and thread start/resume. The
+catalog is scoped to one turn, reused for legacy provider-alias reconnects, and
+removed after execution. The source is a bounded in-memory cache for one installed
+binary identity. Failures are reported before sending input. Missing capacity and
+managed ChatGPT subscription do not use this path. Native usable percentages,
+compaction policy, TOML, thread identity and actual request model ID are preserved.
 Only exact current-parent thread/turn tokenUsage updates cross the native port as
 validated bounded scalar snapshots. Last usage is context occupancy; cumulative
 total usage is not. Core owns persistence, cold restoration and desktop/Web usage
