@@ -7,7 +7,7 @@ import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, 
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
 import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
-import { ASK_USER_QUESTION_TOOL_NAME, NativeTokenUsageSnapshotSchema, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, EXIT_PLAN_MODE_TOOL_NAME, ExitPlanModeInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { admitNativeCodexInput, materializeNativeCodexInput } from "./attachments.js";
 import { NativeCodexAccountController, nativeSubscriptionArguments, nativeSubscriptionEnvironment, readNativeSubscriptionCatalog, type NativeCodexAccountOptions } from "./account.js";
 import { nativeContextWindow, prepareNativeContextCatalog } from "./context-catalog.js";
@@ -217,7 +217,12 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
   private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, turnPreferences: Readonly<NativeCodexTurnPreferences>, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
     let connection: CodexConnection | undefined;
     let catalogPath: string | undefined;
-    const permission = nativePermission(input.permission);
+    let activePermission = input.permission;
+    let permission = nativePermission(activePermission);
+    const isPlanning = () => activePermission.planEnabled || activePermission.mode === "plan";
+    let proposedPlan: { id: string; plan: string } | undefined;
+    let planUpdateCount = 0;
+    let planDelivery: Promise<void> | undefined;
     let threadId = "";
     let turnId = "";
     let lastRetryStreamError: Error | undefined;
@@ -279,7 +284,40 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
     }, nativeChildObservationIntervalMs);
     observationTimer.unref?.();
     const finishIfIdle = () => {
-      if (parentCompleted && !children.running && !questions.hasPending && !finished) { finished = true; complete(); }
+      if (!parentCompleted || children.running || questions.hasPending || planDelivery || finished) return;
+      const proposal = proposedPlan;
+      proposedPlan = undefined;
+      if (proposal && isPlanning() && input.requestPlanApproval) {
+        // 仅官方成功终态后的最终 proposal 才允许进入批准。用户等待不能阻塞通知和取消。
+        const approval = input.requestPlanApproval;
+        planDelivery = (async () => {
+          await serialize(() => startTool(proposal.id, EXIT_PLAN_MODE_TOOL_NAME, { plan: proposal.plan }));
+          questionController.signal.throwIfAborted();
+          const decision = await approval(proposal, { signal: questionController.signal });
+          questionController.signal.throwIfAborted();
+          await serialize(async () => {
+            completedTools.add(proposal.id);
+            await emit({ type: "toolCompleted", id: proposal.id, name: EXIT_PLAN_MODE_TOOL_NAME,
+              output: decision.decision === "approve" ? JSON.stringify(decision.output) : "The plan was not approved by the user.", failed: decision.decision !== "approve" });
+            questionController.signal.throwIfAborted();
+            if (decision.decision === "approve") {
+              activePermission = decision.permission;
+              permission = nativePermission(activePermission);
+              await startContinuation("The user approved the following plan. Implement it now:\n\n" + proposal.plan);
+            } else if (decision.decision === "revise") {
+              await emit({ type: "planFeedback", id: proposal.id, text: decision.feedback });
+              await startContinuation(decision.feedback);
+            }
+          });
+        })();
+        void planDelivery.then(() => {
+          planDelivery = undefined;
+          void serialize(async () => { finishIfIdle(); });
+        }, error => fail(error instanceof Error ? error : new Error("Native plan approval failed.")));
+        return;
+      }
+      finished = true;
+      complete();
     };
     const startText = async (itemId: string) => {
       if (messages.has(itemId)) return;
@@ -388,6 +426,18 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         const usage = NativeTokenUsageSnapshotSchema.safeParse(p.tokenUsage);
         if (!usage.success) throw new Error("Codex returned invalid token usage.");
         await emit({ type: "tokenUsageUpdated", tokenUsage: usage.data });
+      } else if (message.method === "turn/plan/updated") {
+        if (!Array.isArray(p.plan)) return;
+        const todos = p.plan.map(value => {
+          const step = record(value);
+          if (typeof step.step !== "string" || !step.step.trim() || !["pending", "inProgress", "completed"].includes(String(step.status))) return undefined;
+          return { content: step.step, status: step.status === "inProgress" ? "in_progress" : step.status, priority: "medium" };
+        });
+        if (todos.some(todo => !todo)) return;
+        const id = `native-plan-steps:${turnId}:${++planUpdateCount}`;
+        await startTool(id, "TodoWrite", { todos });
+        completedTools.add(id);
+        await emit({ type: "toolCompleted", id, name: "TodoWrite", output: JSON.stringify({ todos }) });
       } else if (message.method === "item/agentMessage/delta") {
         const id = identifier(p.itemId);
         if (typeof p.delta !== "string") throw new Error("Codex returned an invalid text delta.");
@@ -405,6 +455,13 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
             type: message.method === "item/started" ? "contextCompactionStarted" : "contextCompactionCompleted",
             threadId, turnId, itemId: id,
           });
+        } else if (item.type === "plan" && message.method === "item/completed") {
+          // plan delta 不保证和最终 markdown 一致。只消费权威完成 item，不把草稿当成批准对象。
+          if (isPlanning()) {
+            const parsed = ExitPlanModeInputSchema.safeParse({ plan: item.text });
+            if (parsed.success) proposedPlan = { id: `native-plan:${turnId}:${id}`, plan: parsed.data.plan };
+            else proposedPlan = undefined;
+          }
         } else if (item.type === "agentMessage") {
           // 原先抹去 item 身份并累加整轮文本，导致工具后的结论写回工具前的段落。
           await startText(id);
@@ -595,12 +652,15 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       const startTurn = async (items: Array<Record<string, unknown>>) => {
         input.signal.throwIfAborted();
         parentCompleted = false;
+        proposedPlan = undefined;
         lastRetryStreamError = undefined;
         starting = true;
         // 直到真实正文/工具出现前明确显示等待；官方未提供次数和 backoff，不能编造。
         await emit({ type: "executionStatus", status: "waiting" });
         input.signal.throwIfAborted();
-        const started = record(await connection!.request("turn/start", { threadId, model, ...(resolvedModel ? { effort: effort ?? null } : {}), approvalPolicy: permission.approvalPolicy, sandboxPolicy: permission.sandboxPolicy, additionalContext, input: items }));
+        // Codex 的 collaboration mode 优先于顶层 model/effort；二者必须使用同一冻结选择。
+        const collaborationMode = { mode: isPlanning() ? "plan" : "default", settings: { model, reasoning_effort: effort ?? null, developer_instructions: null } };
+        const started = record(await connection!.request("turn/start", { threadId, model, ...(resolvedModel ? { effort: effort ?? null } : {}), collaborationMode, approvalPolicy: permission.approvalPolicy, sandboxPolicy: permission.sandboxPolicy, additionalContext, input: items }));
         turnId = identifier(record(started.turn).id);
         starting = false;
         for (const message of buffered.splice(0)) enqueue(message);
@@ -618,6 +678,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       questionController.abort(new Error("Native turn ended"));
       // 连接可能在 broker 等待期间退出；先让 Core 发布 resolved，再终结整轮和工具。
       await questions.settled();
+      if (planDelivery) await Promise.allSettled([planDelivery]);
       input.signal.removeEventListener("abort", onAbort);
       connection?.close();
       if (catalogPath) await rm(catalogPath, { force: true });

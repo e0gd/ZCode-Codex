@@ -15,7 +15,9 @@ import type {
   ExecutionOutputPreview,
 } from "@zcode/contracts";
 import type { AgentRuntimeInternal } from "../internal.js";
-import { ASK_USER_QUESTION_TOOL_NAME, NativeAskUserQuestionInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { ASK_USER_QUESTION_TOOL_NAME, EXIT_PLAN_MODE_TOOL_NAME, ExitPlanModeInputSchema, NativeAskUserQuestionInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, isFileSystemPortError, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { createRuntimeSessionModePort } from "../session-mode-port.js";
+import { writeApprovedPlanFile } from "../helpers/plan-file-continuity.js";
 import { linkAbortSignal } from "../../tool/executor/timeout.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -53,7 +55,7 @@ export async function executeNativeTurn(
   const executor = this.nativeTurnExecutor;
   if (!executor) throw new Error("Native turn executor is unavailable");
   // 原生执行必须使用本轮权限快照；此前硬编码审批让 Full access 仍弹出确认。
-  const permission = { mode: this.getMode(), planEnabled: this.getPlanEnabled() };
+  let permission = { mode: this.getMode(), planEnabled: this.getPlanEnabled() };
   const assistantMessageId = createMessageId();
   const created = Date.now();
   // 使用本轮冻结的真实标识，不能回读之后提交的会话选型。
@@ -191,7 +193,7 @@ export async function executeNativeTurn(
       toolName: request.name,
       input: request.input,
       reason: request.reason ?? NATIVE_APPROVAL_REASON,
-      riskLevel: request.name === ASK_USER_QUESTION_TOOL_NAME ? "low" : "high",
+      riskLevel: request.name === ASK_USER_QUESTION_TOOL_NAME || request.name === EXIT_PLAN_MODE_TOOL_NAME ? "low" : "high",
       approvalMode: "user-once",
       optionsPolicy: "no-always-allow",
       suggestedPermissionUpdates: [],
@@ -302,6 +304,18 @@ export async function executeNativeTurn(
           if (completedTextItems.has(event.itemId)) return;
           completedTextItems.add(event.itemId);
           if (textSegment?.itemId === event.itemId) await closeText();
+        } else if (event.type === "planFeedback") {
+          const tool = tools.get(event.id);
+          const turnId = input.traceContext.turnId;
+          if (!tool?.completed || tool.name !== EXIT_PLAN_MODE_TOOL_NAME || !turnId) throw new Error("Native feedback has no settled plan");
+          // 审批修改意见是真实用户输入，复用 guide 的持久化和回放形状，不把它藏在工具错误里。
+          const messageId = createMessageId();
+          await this.persistUserPrompt(messageId, event.text, undefined, input.traceContext, { steerDelivery: "guide" });
+          this.messageHistory.addUser(event.text);
+          await emit(SessionEventType.TurnSteerDrained, {
+            targetTurnId: turnId, pendingInputIds: [event.id], injectedMessageIds: [messageId],
+            drainedInputs: [{ pendingInputId: event.id, messageId, text: event.text, delivery: "guide" }],
+          });
         } else if (event.type === "toolStarted") {
           if (tools.has(event.id)) return;
           await closeText();
@@ -383,6 +397,34 @@ export async function executeNativeTurn(
         if (permission.mode === "yolo" && (request.name === "Bash" || request.name === "Edit")) return "allow";
         const decision = await requestInteraction(request, input.signal);
         return decision.decision === "allow" ? "allow" : "deny";
+      },
+      requestPlanApproval: async (request, { signal }) => {
+        signal.throwIfAborted();
+        const tool = tools.get(request.id);
+        if (!tool || tool.completed || tool.name !== EXIT_PLAN_MODE_TOOL_NAME || tool.input.plan !== request.plan)
+          throw new Error("Native plan has no matching pending tool");
+        const planInput = ExitPlanModeInputSchema.parse(tool.input);
+        if (!permission.planEnabled && permission.mode !== "plan") return { decision: "decline" };
+        const decision = await requestInteraction({ id: request.id, toolCallId: request.id, name: EXIT_PLAN_MODE_TOOL_NAME, input: planInput, reason: "Review Codex's proposed plan" }, signal);
+        if (decision.decision !== "allow") {
+          const feedback = decision.decision === "deny" && decision.reasonSource === "plan_approval_feedback" ? decision.reason?.trim() : undefined;
+          return feedback ? { decision: "revise", feedback } : { decision: "decline" };
+        }
+        signal.throwIfAborted();
+        // 批准使用现有计划文件和状态所有者；不能用 adapter 的冻结快照覆盖后续权限选择。
+        if (!this.getPlanEnabled()) return { decision: "decline" };
+        if (this.fileSystemPort) {
+          try {
+            await writeApprovedPlanFile({ abortSignal: signal, fileSystemPort: this.fileSystemPort, plan: planInput.plan,
+              sessionId: this.sessionId, traceContext: input.traceContext, workspaceRoot: this.workspaceRoot });
+          } catch (error) {
+            if (signal.aborted || (isFileSystemPortError(error) && error.code === "cancelled")) throw error;
+          }
+        }
+        signal.throwIfAborted();
+        const transition = await createRuntimeSessionModePort(this).exitPlanMode({ toolCallId: request.id, traceContext: input.traceContext });
+        permission = { mode: transition.mode, planEnabled: false };
+        return { decision: "approve", permission: { mode: permission.mode, planEnabled: false }, output: { ...transition, approved: true, plan: planInput.plan } };
       },
       requestUserInput: async (request, options) => {
         // 提问不是命令审批；Plan/Full access 都要走用户应答，不能自动跳过或批准。

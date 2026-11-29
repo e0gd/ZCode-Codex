@@ -70,6 +70,47 @@ function input(overrides: Partial<Parameters<NativeCodexExecutor["execute"]>[0]>
 const activeParams = { threadId: "thread-1", turnId: "turn-1" };
 const waitingEvent: NativeTurnEvent = { type: "executionStatus", status: "waiting" };
 
+describe("native plans through app-server", () => {
+  it.each(["approve", "revise", "decline"] as const)("uses the completed proposal and applies %s without replaying the original input", async decision => {
+    const { executor } = await fixture();
+    let starts = 0;
+    const remote = server((message, send) => {
+      if (message.method !== "turn/start") return false;
+      const params = { ...activeParams, turnId: `turn-${++starts}` };
+      send({ id: message.id, result: { turn: { id: params.turnId } } });
+      if (starts === 1) {
+        send({ method: "turn/plan/updated", params: { ...params, explanation: null, plan: [{ step: "Read inputs", status: "inProgress" }] } });
+        send({ method: "item/plan/delta", params: { ...params, itemId: "proposal", delta: "not the final plan" } });
+        const proposal = { ...params, item: { type: "plan", id: "proposal", text: "# Final plan" } };
+        send({ method: "item/completed", params: { ...proposal, turnId: "stale" } });
+        send({ method: "item/completed", params: proposal });
+        send({ method: "item/completed", params: proposal });
+      }
+      send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: params.turnId, status: "completed" } } });
+      return true;
+    });
+    const requestPlanApproval = vi.fn<NonNullable<Parameters<NativeTurnExecutor["execute"]>[0]["requestPlanApproval"]>>(async () =>
+      decision === "approve" ? { decision, output: { approved: true, plan: "# Final plan" }, permission: { mode: "guarded", planEnabled: false } }
+        : decision === "revise" ? { decision, feedback: "Cover cancellation" } : { decision });
+    const turn = input({ permission: { mode: "guarded", planEnabled: true }, requestPlanApproval });
+    const result = await executor.execute(turn);
+    expect(result.text).toBe("");
+    expect(requestPlanApproval).toHaveBeenCalledExactlyOnceWith({ id: expect.any(String), plan: "# Final plan" }, { signal: expect.any(AbortSignal) });
+    const calls = remote.calls.filter(call => call.method === "turn/start");
+    expect(calls[0]?.params).toMatchObject({ sandboxPolicy: { type: "readOnly" }, approvalPolicy: "never", collaborationMode: { mode: "plan", settings: { model: "gpt-6.1-sol", reasoning_effort: null, developer_instructions: null } } });
+    expect(calls).toHaveLength(decision === "decline" ? 1 : 2);
+    if (decision === "approve") {
+      expect(calls[1]?.params).toMatchObject({ threadId: activeParams.threadId, collaborationMode: { mode: "default" }, sandboxPolicy: { type: "workspaceWrite" }, approvalPolicy: "untrusted", input: [{ text: expect.stringContaining("# Final plan") }] });
+    } else if (decision === "revise") {
+      expect(calls[1]?.params).toMatchObject({ threadId: activeParams.threadId, collaborationMode: { mode: "plan" }, sandboxPolicy: { type: "readOnly" }, input: [{ text: "Cover cancellation" }] });
+    }
+    const events = vi.mocked(turn.onEvent).mock.calls.map(([event]) => event);
+    expect(events).toContainEqual(expect.objectContaining({ type: "toolStarted", name: "TodoWrite", input: { todos: [{ content: "Read inputs", status: "in_progress", priority: "medium" }] } }));
+    expect(events.filter(event => event.type === "toolStarted" && event.name === "ExitPlanMode")).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({ type: "toolCompleted", name: "ExitPlanMode", failed: decision !== "approve" }));
+  });
+});
+
 describe("native selected-model context", () => {
   // 此处只提供翻译器使用的已授权 Registry 字段；Provider 完整性由 Registry 自己验证。
   function registryFacts(contextWindow: number, subscription = false, disabled = false) {

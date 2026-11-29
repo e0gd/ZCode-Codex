@@ -26,12 +26,14 @@ const nativeDeliveryMethods = new Set(["item/agentMessage/delta", "thread/tokenU
 /** 只过滤从未被消费的通知；child 关系可能仍在前面的队列里，不能提前按 membership 丢弃。 */
 export function consumesNativeNotification(message: RpcMessage, parentThreadId: string): boolean {
   if (message.id !== undefined) return true;
+  if (message.method === "turn/plan/updated") return !parentThreadId || message.params.threadId === parentThreadId;
   if (nativeDeliveryMethods.has(message.method)) return true;
   if (message.method === "item/commandExecution/outputDelta" || message.method === "item/fileChange/outputDelta") {
     return !parentThreadId || message.params.threadId !== parentThreadId;
   }
   if (message.method !== "item/started" && message.method !== "item/completed") return false;
   const item = record(message.params.item);
+  if (item.type === "plan") return message.method === "item/completed" && (!parentThreadId || message.params.threadId === parentThreadId);
   return item.type === "agentMessage" || item.type === "userMessage" || item.type === "contextCompaction"
     || (nativeToolTypes.has(String(item.type)) && (item.type !== "subAgentActivity" || item.kind === "started"));
 }

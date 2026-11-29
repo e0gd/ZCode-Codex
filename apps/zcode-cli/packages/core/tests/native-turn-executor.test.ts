@@ -453,6 +453,34 @@ describe("native turn execution", () => {
     expect(store.savedParts.filter(p => p.type === "tool").at(-1)).toMatchObject({ tool: "AskUserQuestion", state: { status: "completed", output: expect.stringContaining("Existing site") } });
   });
 
+  it.each(["allow", "deny"] as const)("routes a native plan through the approval broker (%s)", async decision => {
+    const broker = pendingBroker(); const answer = vi.fn();
+    const plan = "1. Inspect the settings\n2. Add a regression test";
+    const store = createRecordingMessageStore();
+    const { runtime } = fixture({ async execute(input) {
+      expect(input.permission.planEnabled).toBe(true);
+      await input.onEvent({ type: "toolStarted", id: "native-plan-item", name: "ExitPlanMode", input: { plan } });
+      const result = await input.requestPlanApproval!({ id: "native-plan-item", plan }, { signal: input.signal });
+      answer(result);
+      await input.onEvent({ type: "toolCompleted", id: "native-plan-item", name: "ExitPlanMode", output: JSON.stringify(result), failed: result.decision !== "approve" });
+      return { text: "", threadId: "thread", toolCallCount: 1 };
+    } }, { permissionBroker: broker.broker, sessionStore: store as unknown as SessionStorePort });
+    runtime.updateConfig({ mode: "plan" });
+    runtime.subscribeEvents({ onSessionEvent(event) {
+      if (event.type !== SessionEventType.PermissionRequested) return;
+      const payload = event.payload as PermissionRequestedPayload;
+      expect(payload).toMatchObject({ toolName: "ExitPlanMode", input: { plan }, riskLevel: "low" });
+      expect(runtime.getPlanEnabled()).toBe(true);
+      broker.resolve(payload.requestId, { decision });
+    } });
+    const result = await runtime.executeTurn("Create a plan");
+    expect(result.events.filter(e => e.type === SessionEventType.PermissionRequested)).toHaveLength(1);
+    expect(result.events.filter(e => e.type === SessionEventType.PermissionResolved)).toHaveLength(1);
+    expect(broker.pending.size).toBe(0);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ decision: decision === "allow" ? "approve" : "decline" }));
+    expect(runtime.getPlanEnabled()).toBe(decision === "deny");
+  });
+
   it("clears the published native question before failing on native connection cancellation", async () => {
     const broker = pendingBroker(); const controller = new AbortController(); const answer = vi.fn();
     const { runtime, eventStore, sessionId } = fixture(questionExecutor(answer, controller.signal), { permissionBroker: broker.broker });

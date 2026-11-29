@@ -131,6 +131,7 @@ export type NativeTurnEvent =
   | { type: "textStarted"; itemId: string }
   | { type: "textDelta"; itemId: string; delta: string }
   | { type: "textCompleted"; itemId: string }
+  | { type: "planFeedback"; id: string; text: string }
   /** Observations only; Core owns operation identity, dedupe and failure/cancellation settlement. */
   | { type: "contextCompactionStarted"; threadId: string; turnId: string; itemId: string }
   | { type: "contextCompactionCompleted"; threadId: string; turnId: string; itemId: string }
@@ -146,6 +147,11 @@ export interface NativeTurnApproval {
   input: Record<string, unknown>;
   reason?: string;
 }
+
+export type NativePlanDecision =
+  | { decision: "approve"; output: Record<string, unknown>; permission: { mode: CollaborationMode; planEnabled: false } }
+  | { decision: "revise"; feedback: string }
+  | { decision: "decline" };
 
 export interface NativeTurnExecutor {
   /** Tool-free sampling of the exact completed native turn; never replays the user input. */
@@ -173,6 +179,8 @@ export interface NativeTurnExecutor {
     permission: { readonly mode: CollaborationMode; readonly planEnabled: boolean };
     onEvent(event: NativeTurnEvent): Promise<void>;
     requestApproval(request: NativeTurnApproval): Promise<"allow" | "deny">;
+    /** Codex has completed a proposal, not a server request. Core owns approval and the mode transition. */
+    requestPlanApproval?(request: { id: string; plan: string }, options: { signal: AbortSignal }): Promise<NativePlanDecision>;
     /** Core owns the existing user-input broker; empty answers mean no user selection. */
     requestUserInput(request: { id: string; toolCallId: string; questions: AskUserQuestion[] }, options: { signal: AbortSignal }): Promise<Record<string, string>>;
   }): Promise<{ text: string; threadId: string; turnId?: string; toolCallCount: number }>;

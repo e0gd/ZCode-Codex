@@ -58,6 +58,12 @@ ZCode 第一版不引入 plan file、auto mode gate、teammate mailbox、专用 
 - 工具结果批准后，模型可以开始实现，并优先更新 todo（如果适用）。
 - 模型提示需包含正反例：理解 vim mode 实现不应调用；实现 yank mode 应在规划完成后调用；认证功能若认证方式未定，应先 `AskUserQuestion`，再 `ExitPlanMode`。
 
+### Codex 原生计划
+
+- ZCode 会话拥有计划开关与权限。真实计划轮使用 Codex `collaborationMode: plan`，普通轮使用 `default`；计划轮保留只读沙箱和禁用执行审批的权限。内部只读 helper 不是用户计划会话。
+- Codex `turn/plan/updated` 是步骤快照，映射到现有 TodoWrite 投影，不构成审批。仅当前计划轮成功结束后，其最后一份非空、完整的 `plan` item 可进入已有 ExitPlanMode 审批。草稿 delta、旧轮及子线程事件不触发审批。
+- 桌面实时流与手机回放均复用同一已持久化工具项和审批事件。批准后 Core 持久化计划并退出计划模式，Codex 在同一线程以恢复后的权限启动实现轮；拒绝或取消不续跑；真实修改意见可在原线程以计划模式继续，不授予实施权限。
+
 ### 审批后 plan file 连续性
 
 当前过渡实现仍保留 `ExitPlanMode({ plan, allowedPrompts? })` 的 provider-visible 输入形态。审批通过后，runtime 会把最终批准的 plan 原始字符串写入 workspace root 下的 `.zcode/plans/plan-${sanitizedSessionId}.md`；写入失败不阻断已批准的退出 plan mode，只会让后续 compact continuity 降级为没有 plan file reference。
