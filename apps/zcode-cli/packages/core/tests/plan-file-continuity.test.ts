@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   createRootTraceContext,
@@ -69,7 +70,7 @@ describe("plan file continuity", () => {
   it("returns a model-only plan_file_reference entry when the plan file exists", async () => {
     const sessionId = createSessionId("plan-file-reference");
     const fileSystemPort = new MemoryFileSystem({
-      "/workspace/project/.zcode/plans/plan-sess_plan-file-reference.md":
+      [join("/workspace/project", ".zcode", "plans", "plan-sess_plan-file-reference.md")]:
         "1. Preserve plan marker E2E_PLAN_FILE_CONTINUITY",
     });
 
