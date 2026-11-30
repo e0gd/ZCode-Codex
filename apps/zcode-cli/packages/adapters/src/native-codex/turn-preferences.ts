@@ -2,7 +2,7 @@ import { codexPromptSchema } from "@zcode/shared";
 import type { NativeCodexTurnPreferences } from "./contract.js";
 
 const defaultPromptContext = "No custom Codex prompt is configured for this turn. Any earlier zcode-codex-prompt instructions are withdrawn; follow native Codex and applicable project/skill instructions.";
-const automaticDelegationPolicy = "Proactively delegate useful independent work to subagents when it improves the task. Keep simple work in the main agent. Delegation does not broaden permissions or override explicit user/project constraints.";
+const automaticDelegationPolicy = "Proactively delegate useful independent work to subagents when it improves the task. For several substantial, non-overlapping work items with no dependencies on each other, start them concurrently instead of waiting on each one before starting the next. Keep simple work in the main agent. Delegation does not broaden permissions or override explicit user/project constraints.";
 const explicitDelegationPolicy = "Do not spawn subagents unless the user or applicable AGENTS.md/skill instructions explicitly request subagents, delegation, or parallel agent work. Handle other work in the main agent.";
 
 /** 验证并复制 Host 的本轮值；后续资源发现 await 期间的设置修改不能污染已接纳输入。 */

@@ -1081,7 +1081,9 @@ describe("native automatic subagent preference", () => {
     expect(resolveTurnPreferences).toHaveBeenCalledTimes(2);
     const turns = rpc.calls.filter(call => call.method === "turn/start");
     expect(JSON.stringify(turns[0]!.params!.additionalContext)).toContain("Proactively delegate");
+    expect(JSON.stringify(turns[0]!.params!.additionalContext)).toContain("start them concurrently");
     expect(JSON.stringify(turns[1]!.params!.additionalContext)).toContain("Do not spawn subagents unless");
+    expect(JSON.stringify(turns[1]!.params!.additionalContext)).not.toContain("start them concurrently");
     expect(rpc.calls.filter(call => call.method === "turn/start").map(call => call.params!.input)).toEqual([
       [{type:"text",text:"hello",text_elements:[]}], [{type:"text",text:"hello",text_elements:[]}],
     ]);
