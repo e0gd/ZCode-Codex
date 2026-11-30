@@ -35,6 +35,7 @@ export class LocalTtftRecorder {
   private readonly normalizer = new ConversationTelemetryFactNormalizer();
   private readonly requestState = new Map<string, "response" | "preparation" | "failed">();
   private readonly queueSources = new Map<string, string>();
+  private readonly nativeOutputs = new Map<string, { text?: true; toolCallId?: string; textSent?: true; toolSent?: true }>();
   private readonly checkpointSignatures = new Map<string, string>();
   private readonly completed = new Map<string, LocalTtftFacts>();
   private readonly records = new Map<string, LocalTtftFacts>();
@@ -91,7 +92,20 @@ export class LocalTtftRecorder {
         record.sessionId = fact.sessionId;
         record.turnId = fact.turnId;
         if (fact.stage === "execution") record.executionAt ??= fact.start;
-        else {
+        else if (fact.stage === "native_first_output") {
+          const identity = this.nativeOutputs.get(record.commandId);
+          if (!identity) return;
+          if (fact.kind === "text") identity.text = true;
+          else identity.toolCallId = fact.toolCallId;
+          const details = (record.details ??= []);
+          if (details.length < LOCAL_TTFT_MAX_DETAILS)
+            details.push({ id: `native-first:${fact.kind}`, stage: fact.kind === "text" ? "native_first_text" : "native_first_tool", start: fact.start, end: fact.start, source: "cli" });
+          else record.truncated = true;
+        } else {
+          if (fact.stage === "native_executor") {
+            if (!this.nativeOutputs.has(record.commandId)) this.nativeOutputs.set(record.commandId, {});
+            record.native = true;
+          }
           const details = (record.details ??= []);
           const index = details.findIndex((detail) => detail.id === fact.id);
           const detail = {
@@ -107,7 +121,7 @@ export class LocalTtftRecorder {
           else record.truncated = true;
         }
         this.checkpoint(record);
-      }),
+      }, envelope.ttft.localOnly === true),
     );
     return true;
   }
@@ -137,7 +151,9 @@ export class LocalTtftRecorder {
       event.type === SessionEventType.CompactCompleted ||
       event.type === SessionEventType.CompactFailed
     ) {
-      const current = this.forSession(sessionId);
+      const current = [...this.records.values()].find(
+        (record) => record.sessionId === sessionId && record.turnId && record.turnId === event.turnId,
+      );
       if (current && observeLocalTtftCompaction(current, event, this.now()))
         this.checkpoint(current);
     }
@@ -227,6 +243,7 @@ export class LocalTtftRecorder {
     const record = fact.sourceCommandId ? this.records.get(fact.sourceCommandId) : undefined;
     if (!record || (record.sessionId && record.sessionId !== fact.sessionId)) return;
     if (fact.kind === "turn.started") {
+      if (record.turnId && record.turnId !== fact.turnId) return;
       record.sessionId = fact.sessionId;
       record.turnId = fact.turnId;
       record.executionAt ??= executionStartedAt;
@@ -299,7 +316,7 @@ export class LocalTtftRecorder {
     }
     this.checkpoint(record);
     if (fact.kind === "tool.lifecycle" && fact.phase === "scheduled" && !fact.parentToolCallId)
-      this.output(fact.sessionId, fact.turnId, "tool");
+      this.output(fact.sessionId, fact.turnId, "tool", fact.toolCallId);
     if (fact.kind === "turn.terminal") {
       record.terminal =
         fact.status === "success" ? "completed" : fact.status === "failed" ? "failed" : "cancelled";
@@ -307,8 +324,31 @@ export class LocalTtftRecorder {
       this.retire(record);
     }
   }
-  output(sessionId: string, turnId: string | undefined, kind: LocalTtftOutputKind): void {
+  output(sessionId: string, turnId: string | undefined, kind: LocalTtftOutputKind, toolCallId?: string): void {
+    if (!turnId) return;
     for (const record of this.records.values()) {
+      if (record.sessionId !== sessionId || record.turnId !== turnId) continue;
+      if (record.native) {
+        const native = this.nativeOutputs.get(record.commandId);
+        if (!native || (kind === "text" ? !native.text || native.textSent :
+          kind !== "tool" || native.toolSent || !toolCallId || native.toolCallId !== toolCallId))
+          continue;
+        const now = this.now();
+        if (kind === "text") native.textSent = true;
+        else native.toolSent = true;
+        const details = (record.details ??= []);
+        if (details.length < LOCAL_TTFT_MAX_DETAILS) details.push({ id: `native-core-first:${kind}`,
+          stage: kind === "text" ? "native_core_first_text" : "native_core_first_tool", start: now, end: now, source: "cli" });
+        else record.truncated = true;
+        if (record.outputAt === undefined) {
+          record.outputAt = now;
+          record.outputKind = kind;
+          if (kind === "tool") record.nativeOutputToolCallId = toolCallId;
+        }
+        this.checkpoint(record);
+        // Keep native facts until the terminal event: the parent/child tail may outlive first text.
+        continue;
+      }
       if (
         this.requestState.get(record.commandId) === "failed" ||
         this.requestState.get(record.commandId) === "preparation"
@@ -378,6 +418,7 @@ export class LocalTtftRecorder {
     this.preparationSubscriptions.clear();
     this.records.clear();
     this.requestState.clear();
+    this.nativeOutputs.clear();
     this.queueSources.clear();
     this.checkpointSignatures.clear();
     this.completed.clear();
@@ -385,6 +426,7 @@ export class LocalTtftRecorder {
   private forget(commandId: string): void {
     this.preparationSubscriptions.get(commandId)?.();
     this.preparationSubscriptions.delete(commandId);
+    this.nativeOutputs.delete(commandId);
     this.requestState.delete(commandId);
     this.checkpointSignatures.delete(commandId);
     for (const [id, source] of this.queueSources)

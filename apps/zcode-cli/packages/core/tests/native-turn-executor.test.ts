@@ -146,6 +146,47 @@ function fixture(nativeTurnExecutor: NativeTurnExecutor, deps: Partial<AgentRunt
   return { runtime, modelFactory, sessionId, eventStore };
 }
 
+describe("native manual compact", () => {
+  it.each(["success", "ack-only", "cancelled"] as const)("uses the maintenance timeline, not a user turn (%s)", async outcome => {
+    const store = createRecordingMessageStore();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const ids = { threadId: "native-thread", turnId: "native-compact", itemId: "native-item" };
+    const execute = vi.fn<NativeTurnExecutor["execute"]>(async ({ signal, onEvent }) => {
+      started.resolve();
+      await release.promise;
+      signal.throwIfAborted();
+      if (outcome === "success") await onEvent({ type: "contextCompactionCompleted", ...ids });
+      return { text: "", threadId: ids.threadId, turnId: ids.turnId, toolCallCount: 0 };
+    });
+    const { runtime, modelFactory, eventStore, sessionId } = fixture({ execute }, { sessionStore: store as unknown as SessionStorePort });
+    const pending = runtime.executeTurn("/compact", undefined, { inputId: "maintenance", abortSignal: controller.signal });
+    const settled = pending.then(result => result, error => error);
+    await started.promise;
+    expect(runtime.getActiveTurnInfo()).toMatchObject({ kind: "compact", steerable: false });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operation: "compact", text: "", inputId: "maintenance" }));
+    if (outcome === "cancelled") controller.abort();
+    release.resolve();
+    if (outcome === "success") expect(await settled).toMatchObject({ response: "" });
+    else expect(await settled).toBeInstanceOf(Error);
+    expect(modelFactory).not.toHaveBeenCalled();
+    expect(store.savedMessages.some(message => message.role === "user")).toBe(false);
+    const events = await eventStore.getEvents(sessionId);
+    const first = events.find(event => event.type === SessionEventType.CompactStarted);
+    expect(first?.payload).toMatchObject({ trigger: "manual", phase: "standalone_turn", status: "started", sourceCommandId: "maintenance" });
+    const terminal = events.filter(event => event.type === SessionEventType.CompactCompleted || event.type === SessionEventType.CompactFailed);
+    expect(terminal).toHaveLength(1);
+    const terminalStatus = outcome === "success" ? "completed" : outcome === "cancelled" ? "interrupted" : "failed";
+    const operationId = (first?.payload as { operationId: string }).operationId;
+    expect(terminal[0]?.payload).toMatchObject({ status: terminalStatus, operationId });
+    expect(terminal[0]?.payload).not.toHaveProperty("boundaryId");
+    expect(store.savedParts.filter(part => part.type === "compaction")).toEqual([
+      expect.objectContaining({ operationId, timelineStatus: terminalStatus }),
+    ]);
+  });
+});
+
 const TOOL_ID = "codex-item-42";
 
 describe("native context usage observations", () => {

@@ -432,14 +432,17 @@ export async function executeTurnCommand(
         );
       }
 
-      if (compactInstructions !== null && !this.nativeTurnExecutor) {
-        const compactModel = await applySubmissionExecutionState(
-          this,
-          options?.intent,
-          turnTraceContext,
-          options?.modelExecution,
-          admittedModel,
-        );
+      if (compactInstructions !== null) {
+        // 原生 compact 走同一维护 turn，不落普通用户消息，也不创建本地摘要模型。
+        const compactModel = this.nativeTurnExecutor
+          ? undefined
+          : await applySubmissionExecutionState(
+              this,
+              options?.intent,
+              turnTraceContext,
+              options?.modelExecution,
+              admittedModel,
+            );
         return this.executeManualCompact(
           input,
           compactInstructions,
@@ -448,6 +451,7 @@ export async function executeTurnCommand(
           turnAbortSignal,
           options?.inputId,
           compactModel,
+          nativeModelSelection,
         );
       }
       if (rewindCommand !== null && !this.nativeTurnExecutor) {

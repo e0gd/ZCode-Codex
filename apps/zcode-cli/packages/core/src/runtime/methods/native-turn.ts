@@ -16,6 +16,7 @@ import type {
 } from "@zcode/contracts";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { ASK_USER_QUESTION_TOOL_NAME, EXIT_PLAN_MODE_TOOL_NAME, ExitPlanModeInputSchema, NativeAskUserQuestionInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexChildSessionId, createSessionEvent, createTurnId, isFileSystemPortError, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import { observeLocalNativeStage, runWithLocalNativeTurn } from "@zcode/contracts";
 import { createRuntimeSessionModePort } from "../session-mode-port.js";
 import { writeApprovedPlanFile } from "../helpers/plan-file-continuity.js";
 import { linkAbortSignal } from "../../tool/executor/timeout.js";
@@ -264,7 +265,8 @@ export async function executeNativeTurn(
     }
   };
   try {
-    const result = await executor.execute({
+    const result = await runWithLocalNativeTurn(input.traceContext, input.signal, () =>
+      observeLocalNativeStage("native_executor", () => executor.execute({
       sessionId: this.sessionId,
       inputId: input.inputId,
       text: input.text,
@@ -438,7 +440,7 @@ export async function executeNativeTurn(
         if (JSON.stringify(answered.questions) !== JSON.stringify(questionInput.questions) || answered.answers === undefined) throw new Error("Native question response does not match the pending questions");
         return answered.answers;
       },
-    });
+    })));
     await compactDelivery;
     input.signal.throwIfAborted();
     if (result.text !== streamedText) {

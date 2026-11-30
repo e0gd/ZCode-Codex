@@ -33,6 +33,8 @@ export function mergeLocalTtftFacts(
     "admittedAt",
     "executionAt",
     "requestAt",
+    "native",
+    "nativeOutputToolCallId",
     "outputAt",
     "outputKind",
     "terminal",

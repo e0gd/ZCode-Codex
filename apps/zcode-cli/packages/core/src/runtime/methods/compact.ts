@@ -1,11 +1,14 @@
 import {
   CompactPhase,
   CompactReason,
+  CompactTimelineStatus,
   CompactTrigger,
   CoreErrorType,
   DEFAULT_COMPACT_CONTEXT_WINDOW,
   SessionEventType,
   createModelUsageSummaryFromEvents,
+  createMessageId,
+  createPartId,
   runWithContextAsync,
   traceContextToLogContext,
   estimateMessageTokens,
@@ -15,6 +18,7 @@ import {
 import type {
   AutoCompactPolicyConfig,
   AutoCompactTokenOverride,
+  ModelSelection,
   SessionEvent,
   TraceContext,
   TurnId,
@@ -32,6 +36,7 @@ import type { Model } from "../deps.js";
 import type { ProviderContextUsageSnapshot } from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { autoCompactDecisionLogContext } from "./compact-log-context.js";
+import { persistCompactTimelineEvent } from "./compact-active-helpers.js";
 import { resolveNormalRequestMaxOutputTokens } from "./model-token-limits.js";
 import type {
   AutoCompactLoopContext,
@@ -51,6 +56,7 @@ export async function executeManualCompact(
   abortSignal?: AbortSignal,
   inputId?: string,
   model?: Model,
+  nativeModelSelection?: ModelSelection,
 ): Promise<TurnResult> {
   const events: SessionEvent[] = [];
   const startedAt = Date.now();
@@ -83,18 +89,27 @@ export async function executeManualCompact(
 
     try {
       throwIfTurnAborted(abortSignal);
-      const compactResult = await this.compactActiveConversation(
-        customInstructions,
-        turnTraceContext,
-        events,
-        {
-          abortSignal,
-          compactReason: CompactReason.UserRequested,
-          phase: CompactPhase.StandaloneTurn,
-          ...(inputId ? { sourceCommandId: inputId } : {}),
-          ...(model ? { model } : {}),
-        },
-      );
+      const compactResult = this.nativeTurnExecutor
+        ? await executeNativeManualCompact(this, {
+            customInstructions,
+            events,
+            traceContext: turnTraceContext,
+            signal: abortSignal ?? new AbortController().signal,
+            inputId: inputId ?? String(turnId),
+            modelSelection: nativeModelSelection,
+          })
+        : await this.compactActiveConversation(
+            customInstructions,
+            turnTraceContext,
+            events,
+            {
+              abortSignal,
+              compactReason: CompactReason.UserRequested,
+              phase: CompactPhase.StandaloneTurn,
+              ...(inputId ? { sourceCommandId: inputId } : {}),
+              ...(model ? { model } : {}),
+            },
+          );
       throwIfTurnAborted(abortSignal);
 
       const turnUsage = createModelUsageSummaryFromEvents(events);
@@ -179,6 +194,73 @@ export async function executeManualCompact(
   }).finally(() => {
     this.finishActiveTurn(activeTurn);
   });
+}
+
+async function executeNativeManualCompact(
+  runtime: AgentRuntimeInternal,
+  options: {
+    customInstructions?: string;
+    events: SessionEvent[];
+    traceContext: TraceContext;
+    signal: AbortSignal;
+    inputId: string;
+    modelSelection?: ModelSelection;
+  },
+): Promise<{ displayText: string; tokenCount: number }> {
+  const executor = runtime.nativeTurnExecutor!;
+  const { events, inputId, traceContext, signal } = options;
+  const timeline = {
+    operationId: `cmp_${crypto.randomUUID()}`,
+    messageId: createMessageId(),
+    partId: createPartId(),
+    trigger: CompactTrigger.Manual,
+    phase: CompactPhase.StandaloneTurn,
+    compactReason: CompactReason.UserRequested,
+    sourceCommandId: inputId,
+    startedAt: Date.now(),
+  };
+  await persistCompactTimelineEvent(
+    runtime, SessionEventType.CompactStarted,
+    runtime.buildCompactTimelinePayload(timeline, { status: CompactTimelineStatus.Started }),
+    traceContext, events,
+  );
+  try {
+    if (options.customInstructions) {
+      throw new Error("Native Codex /compact does not support custom instructions.");
+    }
+    let completed: { threadId: string; turnId: string } | undefined;
+    const result = await executor.execute({
+      sessionId: runtime.sessionId,
+      inputId,
+      operation: "compact",
+      text: "",
+      signal,
+      modelSelection: options.modelSelection,
+      permission: { mode: runtime.getMode(), planEnabled: runtime.getPlanEnabled() },
+      requestApproval: async () => "deny",
+      requestUserInput: async () => ({}),
+      onEvent: async (event) => {
+        if (event.type === "contextCompactionCompleted") completed = event;
+      },
+    });
+    throwIfTurnAborted(signal);
+    if (!completed || completed.threadId !== result.threadId || completed.turnId !== result.turnId) {
+      throw new Error("Native Codex did not confirm context compaction.");
+    }
+    await persistCompactTimelineEvent(
+      runtime, SessionEventType.CompactCompleted,
+      runtime.buildCompactTimelinePayload(timeline, {
+        status: CompactTimelineStatus.Completed, replace: true, endedAt: Date.now(),
+      }),
+      traceContext, events,
+    );
+    return { displayText: "", tokenCount: 0 };
+  } catch (error) {
+    await runtime.finishCompactTimelineFailure({
+      abortSignal: signal, error, events, timeline, traceContext,
+    });
+    throw error;
+  }
 }
 
 export async function autoCompactIfNeeded(

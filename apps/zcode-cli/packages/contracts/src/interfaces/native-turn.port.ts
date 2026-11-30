@@ -167,6 +167,8 @@ export interface NativeTurnExecutor {
   execute(input: {
     sessionId: string;
     inputId: string;
+    /** Maintenance on the existing bound native thread; never submit text as a prompt. */
+    operation?: "compact";
     text: string;
     /** User-authored canonical text before command expansion; empty for model-only continuation. */
     canonicalInput?: string;

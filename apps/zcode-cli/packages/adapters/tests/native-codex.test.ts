@@ -5,8 +5,8 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NativeTurnApproval, NativeTurnEvent } from "@zcode/contracts";
-import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
+import type { NativeTurnApproval, NativeTurnEvent, NativeTurnExecutor } from "@zcode/contracts";
+import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage, observeLocalTurnPreparation, runWithLocalNativeTurn, type LocalTurnPreparationFact } from "@zcode/contracts";
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mock.spawn, execFile: mock.execFile }));
@@ -69,6 +69,72 @@ function input(overrides: Partial<Parameters<NativeCodexExecutor["execute"]>[0]>
 }
 const activeParams = { threadId: "thread-1", turnId: "turn-1" };
 const waitingEvent: NativeTurnEvent = { type: "executionStatus", status: "waiting" };
+
+describe("native manual compact through app-server", () => {
+  it.each(["success", "missing-item", "interrupted", "rejected"] as const)("uses the bound thread with an empty ACK (%s)", async outcome => {
+    const { executor } = await fixture();
+    const params = { threadId: "thread-1", turnId: "compact-1" };
+    const compactItem = { type: "contextCompaction", id: "compact-item" };
+    const remote = server((m, send) => {
+      if (m.method !== "thread/compact/start") return false;
+      if (outcome === "rejected") {
+        send({ id: m.id, error: { code: -32601, message: "fixture" } });
+        return true;
+      }
+      send({ method: "turn/started", params: { threadId: "foreign", turn: { id: "foreign-turn" } } });
+      send({ method: "turn/started", params: { threadId: params.threadId, turn: { id: params.turnId } } });
+      send({ method: "item/started", params: { ...params, item: compactItem } });
+      send({ method: "thread/compacted", params });
+      send({ method: "item/completed", params: { ...params, turnId: "stale", item: compactItem } });
+      send({ method: "item/completed", params: { ...params, item: { ...compactItem, id: "wrong-item" } } });
+      if (outcome === "success") send({ method: "item/completed", params: { ...params, item: compactItem } });
+      send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: params.turnId, status: outcome === "interrupted" ? "interrupted" : "completed" } } });
+      send({ id: m.id, result: {} });
+      return true;
+    });
+    await executor.execute(input());
+    const request = input({ operation: "compact", inputId: "maintenance-input", text: "must not be sent" });
+    const run = executor.execute(request);
+    if (outcome === "success") {
+      await expect(run).resolves.toEqual({ text: "", ...params, toolCallCount: 0 });
+      expect(request.onEvent.mock.calls.flat()).toEqual([
+        { type: "contextCompactionStarted", ...params, itemId: compactItem.id },
+        { type: "contextCompactionCompleted", ...params, itemId: compactItem.id },
+      ]);
+    } else if (outcome === "interrupted") {
+      await expect(run).rejects.toMatchObject({ name: "AbortError" });
+    } else {
+      await expect(run).rejects.toThrow(outcome === "missing-item" ? "did not confirm" : "thread/compact/start failed");
+    }
+    await expect(executor.execute(request)).rejects.toThrow("will not be replayed");
+    expect(remote.calls.filter(m => m.method === "turn/start")).toHaveLength(1);
+    expect(remote.calls.filter(m => m.method === "thread/start")).toHaveLength(1);
+    expect(remote.calls.filter(m => m.method === "thread/compact/start").map(m => m.params)).toEqual([{ threadId: params.threadId }]);
+  });
+
+  it("interrupts the bound compact exactly once when Stop races its ACK", async () => {
+    const { executor } = await fixture();
+    const params = { threadId: "thread-1", turnId: "compact-1" };
+    const controller = new AbortController();
+    const remote = server((m, send) => {
+      if (m.method !== "thread/compact/start") return false;
+      send({ method: "turn/started", params: { threadId: params.threadId, turn: { id: params.turnId } } });
+      controller.abort();
+      send({ id: m.id, result: {} });
+      return true;
+    });
+    await executor.execute(input());
+    await expect(executor.execute(input({ operation: "compact", inputId: "stop-maintenance", text: "", signal: controller.signal }))).rejects.toMatchObject({ name: "AbortError" });
+    expect(remote.calls.filter(m => m.method === "turn/interrupt").map(m => m.params)).toEqual([params]);
+  });
+
+  it("never creates a thread for an unbound compact", async () => {
+    const { executor } = await fixture();
+    const remote = server();
+    await expect(executor.execute(input({ operation: "compact", text: "" }))).rejects.toThrow("requires an existing bound thread");
+    expect(remote.calls.some(m => m.method === "thread/start" || m.method === "turn/start" || m.method === "thread/compact/start")).toBe(false);
+  });
+});
 
 describe("native plans through app-server", () => {
   it.each(["approve", "revise", "decline"] as const)("uses the completed proposal and applies %s without replaying the original input", async decision => {
@@ -241,6 +307,34 @@ describe("native context usage observations", () => {
 });
 
 describe("native waiting visibility", () => {
+  it("records local RPC ACKs and first real parent output, not stale text or synthetic plan updates", async () => {
+    server((message, emit) => {
+      if (message.method !== "turn/start") return false;
+      emit({ method: "item/agentMessage/delta", params: { ...activeParams, turnId: "old", itemId: "old", delta: "private stale" } });
+      emit({ id: message.id, result: { turn: { id: "turn-1" } } });
+      emit({ method: "turn/plan/updated", params: { ...activeParams, plan: [{ step: "private step", status: "pending" }] } });
+      emit({ method: "item/agentMessage/delta", params: { ...activeParams, itemId: "answer", delta: " " } });
+      emit({ method: "error", params: { ...activeParams, willRetry: true, error: { message: "private error" } } });
+      emit({ method: "item/started", params: { ...activeParams, item: { type: "commandExecution", id: "call-1", command: "private command" } } });
+      emit({ method: "item/completed", params: { ...activeParams, item: { type: "agentMessage", id: "answer", text: " private answer" } } });
+      emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+      return true;
+    });
+    const { executor } = await fixture();
+    const args = input();
+    const facts: LocalTurnPreparationFact[] = [];
+    const off = observeLocalTurnPreparation(args.inputId, (fact) => facts.push(fact), true);
+    try {
+      await expect(runWithLocalNativeTurn({ queryId: args.inputId, sessionId: args.sessionId, turnId: "core-turn" }, args.signal, () => executor.execute(args))).resolves.toMatchObject({ text: " private answer" });
+      expect(facts.filter((fact) => fact.stage === "native_first_output")).toEqual([
+        expect.objectContaining({ kind: "tool", toolCallId: "call-1", turnId: "core-turn" }),
+        expect.objectContaining({ kind: "text", turnId: "core-turn" }),
+      ]);
+      for (const stage of ["native_process_lock", "native_initialize", "native_thread_start", "native_turn_dispatch", "native_retry_signal", "native_parent_end"])
+        expect(facts).toContainEqual(expect.objectContaining({ stage, outcome: "completed", end: expect.any(Number) }));
+      expect(JSON.stringify(facts)).not.toContain("private");
+    } finally { off(); }
+  });
   it("does not dispatch input cancelled while the waiting observation is being persisted", async () => {
     const remote = server();
     const { executor } = await fixture();

@@ -338,3 +338,45 @@ it("细分预算满仍记录主请求与输出，并明确标记截断", async (
   expect(recorder.forSession("s")).toMatchObject({ truncated: true, outputKind: "text" });
   expect(recorder.forSession("s")?.outputAt).toBeDefined();
 });
+
+it("attributes native TTFT to the matching parent turn without inventing a model request", async () => {
+  const { beginLocalNativeStage, recordLocalNativeOutput, runWithLocalNativeTurn, SessionEventType } = await import("@zcode/contracts");
+  const { localTtftFactsSchema } = await import("@zcode/shared");
+  const checkpoints: unknown[] = [];
+  const recorder = createRecorder(undefined, undefined, (facts) => checkpoints.push(facts));
+  const ttft = { version: 1, observationId: "e0b15fc2-3a50-4d73-854d-61fa148cbfd0", localOnly: true } as const;
+  for (const commandId of ["current", "queued", "upload-opt-in"])
+    recorder.receive({ commandId, clientId: "c", sessionId: "s", type: "sendText", payload: {}, issuedAt: Date.now(), ttft: commandId === "upload-opt-in" ? { ...ttft, localOnly: undefined } : ttft }, false);
+  const signal = new AbortController().signal;
+  const base = { version: 1 as const, eventId: "event", eventSeq: 1, occurredAt: Date.now(), sessionId: "s", sourceCommandId: "current", turnId: "t" };
+  recorder.fact({ ...base, kind: "turn.started" });
+  runWithLocalNativeTurn({ queryId: "upload-opt-in", sessionId: "s", turnId: "other" }, signal, () => beginLocalNativeStage("native_executor")());
+  runWithLocalNativeTurn({ queryId: "current", sessionId: "s", turnId: "t" }, signal, () => {
+    const end = beginLocalNativeStage("native_executor");
+    beginLocalNativeStage("native_turn_dispatch")();
+    recorder.output("s", "t", "tool", "synthetic-plan");
+    recordLocalNativeOutput("tool", "real-tool");
+    recorder.output("child", "t", "tool", "real-tool");
+    recorder.output("s", "old-turn", "tool", "real-tool");
+    recorder.output("s", "t", "tool", "synthetic-plan");
+    expect(recorder.forSession("s", "current")?.outputAt).toBeUndefined();
+    recorder.output("s", "t", "tool", "real-tool");
+    recordLocalNativeOutput("text");
+    recorder.output("s", "t", "text");
+    const operationId = `native-codex:${"a".repeat(150)}`;
+    for (const type of [SessionEventType.CompactStarted, SessionEventType.CompactCompleted]) {
+      recorder.event("s", { type, turnId: "t", payload: { operationId } } as Parameters<typeof recorder.event>[1]);
+    }
+    beginLocalNativeStage("native_parent_end")();
+    beginLocalNativeStage("native_child_wait")();
+    end();
+  });
+  recorder.fact({ ...base, kind: "turn.terminal", status: "success" });
+  const facts = recorder.forSession("s", "current");
+  expect(facts).toMatchObject({ native: true, outputKind: "tool", nativeOutputToolCallId: "real-tool", terminal: "completed" });
+  expect(facts?.requestAt).toBeUndefined();
+  expect(facts?.details?.map((d) => d.stage)).toEqual(["native_executor", "native_turn_dispatch", "native_first_tool", "native_core_first_tool", "native_first_text", "native_core_first_text", "compaction", "native_parent_end", "native_child_wait"]);
+  expect(checkpoints.every((checkpoint) => localTtftFactsSchema.safeParse(checkpoint).success)).toBe(true);
+  expect(recorder.forSession("s", "queued")?.outputAt).toBeUndefined();
+  expect(recorder.forSession("s", "upload-opt-in")?.native).toBeUndefined();
+});

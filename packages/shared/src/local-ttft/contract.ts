@@ -20,6 +20,23 @@ export const LOCAL_TTFT_PREPARATION_STAGES = [
   "mcp",
   "tools",
   "request_assembly",
+  "native_executor",
+  "native_process_lock",
+  "native_resource_preparation",
+  "native_process_spawn",
+  "native_initialize",
+  "native_resource_configuration",
+  "native_thread_read",
+  "native_thread_start",
+  "native_thread_resume",
+  "native_turn_dispatch",
+  "native_first_text",
+  "native_first_tool",
+  "native_core_first_text",
+  "native_core_first_tool",
+  "native_retry_signal",
+  "native_parent_end",
+  "native_child_wait",
 ] as const;
 const diagnosticTime = z.number().finite().nonnegative();
 export const localTtftDetailSchema = z
@@ -104,6 +121,9 @@ export const localTtftFactsSchema = z
     revision: z.number().int().nonnegative().optional(),
     sendMode: z.enum(["idle", "queued", "guided"]).optional(),
     clockInvalid: z.boolean().optional(),
+    native: z.literal(true).optional(),
+    // Live frame correlation only; never copied to a diagnostic record or log.
+    nativeOutputToolCallId: z.string().min(1).max(512).optional(),
     receivedAt: time,
     admittedAt: time.optional(),
     executionAt: time.optional(),

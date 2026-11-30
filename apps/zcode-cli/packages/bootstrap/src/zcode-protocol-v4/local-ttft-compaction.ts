@@ -3,6 +3,7 @@ import {
   type SessionEvent,
   type CompactLifecyclePayload,
 } from "@zcode/contracts";
+import { createHash } from "node:crypto";
 import { LOCAL_TTFT_MAX_DETAILS, type LocalTtftFacts } from "@zcode/shared";
 
 /** Compact 的实际生命周期可以与 main attempt 交错，不能由主请求差额推算。 */
@@ -11,7 +12,7 @@ export function observeLocalTtftCompaction(
   event: SessionEvent,
   now: number,
 ): boolean {
-  if (record.turnId !== event.turnId || record.outputAt !== undefined) return false;
+  if (!record.turnId || record.turnId !== event.turnId || (!record.native && record.outputAt !== undefined)) return false;
   if (
     event.type !== SessionEventType.CompactStarted &&
     event.type !== SessionEventType.CompactCompleted &&
@@ -20,7 +21,9 @@ export function observeLocalTtftCompaction(
     return false;
   const payload = event.payload as CompactLifecyclePayload;
   const details = (record.details ??= []);
-  const id = `compact:${payload.operationId}`;
+  const id = payload.operationId.startsWith("native-codex:")
+    ? `compact:${createHash("sha256").update(payload.operationId).digest("hex")}`
+    : `compact:${payload.operationId}`;
   let detail = details.find((item) => item.id === id);
   if (!detail && event.type === SessionEventType.CompactStarted) {
     if (details.length >= LOCAL_TTFT_MAX_DETAILS) {

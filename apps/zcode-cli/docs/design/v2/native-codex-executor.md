@@ -313,6 +313,20 @@ A non-retrying native turn error, interrupted turn, process/stream failure or lo
 
 Focused acceptance covers observed start/completion, completion-only, repeated/out-of-order lifecycle events, ignored deprecated notifications, stale thread/turn filtering, multiple compact items, text-before/marker/text-after order with frozen timestamps, safe failure/cancellation and missing-completion closure, unchanged permission/model contracts, and matching persisted terminal state on cold restore. Existing hosted compact-marker UI consumes the same wire events without frontend changes.
 
+## Native manual `/compact` (phase 1)
+
+The existing V4 Compact command remains the sole admission path: idle work runs immediately, busy/held work stays in the existing FIFO, and duplicate/running compact is rejected by the existing operation lock. Core classifies `/compact` as a non-steerable maintenance turn, not as an ordinary user prompt. It preserves the admitted model and current permission without consuming draft Plan/mode, does not add a user message, and does not run the local summarizer, prompt hooks, or team-mail delivery. Native compaction does not accept custom instructions.
+
+```text
+V4 dispatch / FIFO promotion -> Core compact turn -> adapter process lock
+  -> validate saved binding -> resume the same thread -> durable dispatch receipt
+  -> thread/compact/start { threadId } -> empty admission ACK
+  -> matching turn/started + contextCompaction item completion + completed turn
+  -> Core standalone Compact* timeline -> desktop live / mobile replay / cold hydration
+```
+
+A missing or invalid native thread binding fails explicitly without making a replacement thread. The first post-dispatch `turn/started` for that thread supplies the turn identity absent from the empty RPC result. Notifications that arrive before the response are drained in order; other threads or turns and deprecated identity-less notifications cannot prove success. A matching `item/completed` and successful turn terminal are both required. A rejection, missing completed item, interruption, or transport failure closes the existing maintenance timeline as failed or interrupted. An uncertain dispatch is never retried as a prompt or replayed from the same input. No summary text, token reduction, history boundary, or success is synthesized from the RPC acknowledgement.
+
 ## Desktop runtime dispatch
 
 The following describes the external experiment's deployment tool, which is not shipped by this source branch. It is not required to build the modified CLI or to use the repository's desktop development entry point.

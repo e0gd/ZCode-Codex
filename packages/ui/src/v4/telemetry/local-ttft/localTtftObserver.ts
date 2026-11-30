@@ -221,6 +221,7 @@ export class LocalTtftObserver {
         if (
           row.kind === "toolCall" &&
           row.toolName.trim() &&
+          (!facts.native || row.toolCallId === facts.nativeOutputToolCallId) &&
           (row.inputText.trim() || row.status !== "inputStreaming")
         )
           kind = "tool";
@@ -229,10 +230,10 @@ export class LocalTtftObserver {
         if (!row || row.turnId !== facts.productTurnId) continue;
         if (row.kind === "assistantText" && delta.path === "text") kind = "text";
         if (row.kind === "reasoning" && delta.path === "text") kind = "reasoning";
-        if (row.kind === "toolCall" && delta.path === "inputText") kind = "tool";
+        if (!facts.native && row.kind === "toolCall" && delta.path === "inputText") kind = "tool";
       }
       if (!kind || facts.outputAt === undefined) continue;
-      if (!pending.first && !pending.closed) {
+      if (!pending.first && !pending.closed && (!facts.native || kind === facts.outputKind)) {
         pending.first = kind;
         pending.firstAt = this.now();
         pending.closed = true;
@@ -241,6 +242,9 @@ export class LocalTtftObserver {
         this.emit(completed);
       }
       if (kind === "text") {
+        // A missing first-tool frame must not suppress first-text timing or leave the sample open.
+        pending.closed = true;
+        pending.outcome = "success";
         pending.textReceivedAt = this.now();
         pending.textRowId =
           delta.op === "row.appended" || delta.op === "row.upserted"

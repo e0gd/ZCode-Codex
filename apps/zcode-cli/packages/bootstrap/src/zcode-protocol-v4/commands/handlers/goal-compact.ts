@@ -144,14 +144,19 @@ export async function startManualCompact(
   if (record.restoreWarning) {
     throw new V4GoalCompactRejectedError("restoreWarning", record.restoreWarning.message);
   }
-  // 冷恢复后用户可能直接触发 /compact（不先经 sendText），compact 的后台模型请求
-  // 同样需要模型就绪检查——钩子（见 types.ts）。
-  await host.ensureModelReady?.(record);
   const abortController = new AbortController();
-  // compact 的真实模型请求在后台执行，但 Stop 仍通过
-  // record.activeAbortController 中断。不登记 controller，压缩中的请求会跑到自然结束。
+  // 模型就绪与 native thread resume 都可等待 I/O；先占唯一维护锁，避免并发 compact
+  // 在就绪返回前被重复接纳，Stop 也能中断同一个操作。
   record.activeAbortController = abortController;
   manualCompactControllers.add(abortController);
+  try {
+    await host.ensureModelReady?.(record);
+    abortController.signal.throwIfAborted();
+  } catch (error) {
+    manualCompactControllers.delete(abortController);
+    if (record.activeAbortController === abortController) record.activeAbortController = undefined;
+    throw error;
+  }
   void runWithSessionResidencyFinalization(record, () =>
     runCompactTurnInBackground(host, record, {
       ...params,

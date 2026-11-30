@@ -1,7 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import type { NativeSubagentItem, NativeSubagentUpdate } from "@zcode/contracts";
-import { nativeCodexChildSessionId } from "@zcode/contracts";
+import { beginLocalNativeStage, nativeCodexChildSessionId } from "@zcode/contracts";
+
+const nativeRpcStages = {
+  initialize: "native_initialize",
+  "thread/start": "native_thread_start",
+  "thread/resume": "native_thread_resume",
+  "turn/start": "native_turn_dispatch",
+} as const;
 
 type RecordValue = Record<string, unknown>;
 export interface NativeTranscriptRecord { turnId?: string; item: RecordValue }
@@ -370,6 +377,7 @@ export class CodexConnection {
     resolve(value: unknown): void;
     reject(error: Error): void;
     timer: ReturnType<typeof setTimeout>;
+    end?: ReturnType<typeof beginLocalNativeStage>;
   }>();
 
   constructor(options: {
@@ -381,10 +389,18 @@ export class CodexConnection {
     onFailure(error: Error): void;
   }) {
     this.onFailure = options.onFailure;
-    this.child = spawn(options.binaryPath, options.args, {
-      cwd: options.cwd, env: options.env, shell: false, windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const endSpawn = beginLocalNativeStage("native_process_spawn");
+    try {
+      this.child = spawn(options.binaryPath, options.args, {
+        cwd: options.cwd, env: options.env, shell: false, windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      endSpawn("failed");
+      throw error;
+    }
+    this.child.once("spawn", () => endSpawn());
+    this.child.once("error", () => endSpawn("failed"));
     const fail = (message: string) => {
       if (this.failure) return;
       const error = new Error(message);
@@ -423,11 +439,15 @@ export class CodexConnection {
             this.pending.delete(message.id as number);
             clearTimeout(request.timer);
             if (message.error || !("result" in message)) {
+              request.end?.("failed");
               const responseError = recordError(message.error);
               request.reject(responseError
                 ? new NativeCodexRpcError(request.method, responseError.code)
                 : new Error(`Codex ${request.method} returned an invalid response.`));
-            } else request.resolve(message.result);
+            } else {
+              request.end?.();
+              request.resolve(message.result);
+            }
           }
         } catch {
           return fail("Codex sent an invalid protocol message.");
@@ -455,11 +475,14 @@ export class CodexConnection {
         this.onFailure(error);
         reject(error);
       }, 60_000);
-      this.pending.set(id, { method, resolve, reject, timer });
+      const stage = Object.hasOwn(nativeRpcStages, method) ? nativeRpcStages[method as keyof typeof nativeRpcStages] : undefined;
+      const end = stage && beginLocalNativeStage(stage);
+      this.pending.set(id, { method, resolve, reject, timer, end });
       try { this.send({ id, method, params }); }
       catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
+        end?.("failed");
         reject(error);
       }
     });
@@ -470,6 +493,7 @@ export class CodexConnection {
     this.failure = error;
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
+      pending.end?.("failed");
       pending.reject(error);
     }
     this.pending.clear();

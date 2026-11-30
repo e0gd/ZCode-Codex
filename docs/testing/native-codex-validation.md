@@ -1,5 +1,42 @@
 # Native Codex validation — 2026-11-03
 
+## Native manual compaction and local latency diagnostics
+
+The Codex 0.170.0 isolated loopback probe resumed the same thread in a fresh
+process and verified that `thread/compact/start` returns an empty ACK. A
+matching `contextCompaction` item completed before the successful turn
+terminal. This probe used synthetic responses, not paid inference or a live
+user profile.
+
+Native timings extend the opt-in local TTFT diagnostics. They distinguish
+local dispatch and ACK from provider latency (which the stdio protocol does
+not expose here), and distinguish the first parent text, first real parent
+tool, and the client's first matching frame. Missing stages are not zero-
+duration stages. The diagnostics contain timing and status, not prompt or
+tool output content. Full desktop measurements and controlled real-provider
+comparisons are still needed to attribute the reported slowdown.
+
+## Long-session latency: direct offline control
+
+An isolated Codex 0.170.0 app-server rerun used fixed synthetic SSE on
+loopback and generated 4 or 32 seed turns. Each arm had 10 samples. Median
+measurements in milliseconds (request sizes in bytes):
+
+| Seed turns | Process | Sample start → first text | `turn/start` → first text | Request bytes |
+| --- | --- | ---: | ---: | ---: |
+| 4 | Warm | 39.19 | 39.19 | 38,324 |
+| 4 | Fresh + resume | 206.58 | 38.84 | 38,333 |
+| 32 | Warm | 34.23 | 34.23 | 100,394 |
+| 32 | Fresh + resume | 207.40 | 35.06 | 100,403 |
+
+Fresh samples start before spawn; warm samples start before dispatch. The
+fresh path cost in this fixture did not grow materially with the tested
+history lengths, even though the outgoing request body grew by about 2.6×.
+This is a direct stdio control, not a desktop TTFT or a provider cache test.
+Do not use it to rule out larger histories, real inference, provider queuing,
+automatic compaction, or the UI path. No paid inference or personal histories
+were used. Local evidence: `evidence/codex-stdio-PvMpPV/result.json` outside Git.
+
 ## Local prompt/video build and activation — 2026-11-14
 
 Production CLI and desktop builds from `f88ad3c0` completed and were staged as

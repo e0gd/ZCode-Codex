@@ -99,6 +99,25 @@ describe("v4 原生 compact", () => {
     await settle();
   });
 
+  it("模型就绪期间仍拒绝重复 compact，失败后释放同一把锁", async () => {
+    let rejectReady!: (error: Error) => void;
+    const readyGate = new Promise<void>((_resolve, reject) => { rejectReady = reject; });
+    const app = makeApp();
+    const record = makeRecord({ app });
+    const host = makeHost(record, { ensureModelReady: vi.fn().mockReturnValueOnce(readyGate) });
+    const executor = new V4CommandExecutor(host);
+    const first = executor.execute(envelope("compact", {}));
+    const result = expect(first).rejects.toThrow("fixture unavailable");
+    await expect(executor.execute({ ...envelope("compact", {}), commandId: "cmd-2" })).rejects.toMatchObject({ reasonCode: "compactOperationLock" });
+    rejectReady(new Error("fixture unavailable"));
+    await result;
+    expect(record.activeAbortController).toBeUndefined();
+    expect(app.submitPrompt).not.toHaveBeenCalled();
+    await executor.execute({ ...envelope("compact", {}), commandId: "cmd-3" });
+    expect(app.submitPrompt).toHaveBeenCalledTimes(1);
+    await settle();
+  });
+
   it("旧 compact 在接收时固定 A，就绪等待期间切到 C 不改写请求", async () => {
     let ready!: () => void;
     const readyGate = new Promise<void>((resolve) => {
