@@ -153,6 +153,11 @@ export type NativePlanDecision =
   | { decision: "revise"; feedback: string }
   | { decision: "decline" };
 
+export interface NativeAutomationTools {
+  definitions: readonly { name: string; description: string; inputSchema: object }[];
+  call(name: string, args: unknown): Promise<{ success: boolean; text: string }>;
+}
+
 export interface NativeTurnExecutor {
   /** Tool-free sampling of the exact completed native turn; never replays the user input. */
   generateTitle?(input: {
@@ -169,6 +174,8 @@ export interface NativeTurnExecutor {
     inputId: string;
     /** Maintenance on the existing bound native thread; never submit text as a prompt. */
     operation?: "compact";
+    /** Core-owned admission and execution of ZCode scheduled task tools. */
+    automationTools?: NativeAutomationTools;
     text: string;
     /** User-authored canonical text before command expansion; empty for model-only continuation. */
     canonicalInput?: string;

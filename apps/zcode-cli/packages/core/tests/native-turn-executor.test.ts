@@ -1356,3 +1356,77 @@ describe("native turn execution", () => {
     expect(modelFactory).not.toHaveBeenCalled();
   });
 });
+
+
+describe("native Codex scheduled tasks", () => {
+  it("uses the regular Cron tools and binds creation to the owning session", async () => {
+    const schedule = {
+      automationId: "automation-test",
+      title: "In 10 minutes",
+      prompt: "Check the build",
+      cronExpr: "* * * * *",
+      enabled: true,
+      lifecycleStatus: "active" as const,
+      recurring: false,
+      runCount: 0,
+    };
+    const create = vi.fn(async () => schedule);
+    const list = vi.fn(async () => [schedule]);
+    const execute = vi.fn<NativeTurnExecutor["execute"]>(async ({ automationTools }) => {
+      expect(automationTools?.definitions.map(tool => tool.name)).toEqual(["CronCreate", "CronList"]);
+      const tools = automationTools!;
+      expect(await tools.call("CronCreate", {})).toMatchObject({ success: false });
+      expect(create).not.toHaveBeenCalled();
+      const result = await tools.call("CronCreate", { title: schedule.title, prompt: schedule.prompt, delayMinutes: 10 });
+      expect(result).toMatchObject({ success: true, text: expect.stringContaining(schedule.automationId) });
+      expect(await tools.call("CronCreate", { title: schedule.title, prompt: schedule.prompt, delayMinutes: 10 }))
+        .toMatchObject({ success: false });
+      expect(await tools.call("CronList", {})).toMatchObject({ success: true, text: expect.stringContaining(schedule.automationId) });
+      return { text: "Done", threadId: "thread", toolCallCount: 2 };
+    });
+    const { runtime, sessionId, eventStore } = fixture({ execute }, {
+      automationPort: { create, list, update: vi.fn(), delete: vi.fn(), pause: vi.fn() },
+      permissionBroker: { requestPermission: vi.fn(async () => ({ decision: "allow" as const })) },
+    });
+    const result = await runtime.executeTurn("In 10 minutes, check the build");
+    expect(result.response).toBe("Done");
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ delayMinutes: 10 }), expect.objectContaining({ sessionId }));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect((await eventStore.getEvents(sessionId)).some(event =>
+      event.type === SessionEventType.ToolCallResult && JSON.stringify(event.payload).includes("automation-test"),
+    )).toBe(true);
+  });
+
+  it("does not submit a schedule after permission is denied", async () => {
+    const create = vi.fn();
+    const requestPermission = vi.fn(async () => ({ decision: "deny" as const }));
+    const execute = vi.fn<NativeTurnExecutor["execute"]>(async ({ automationTools }) => {
+      const result = await automationTools?.call("CronCreate", { title: "Later", prompt: "Check the build", delayMinutes: 10 });
+      expect(result).toMatchObject({ success: false });
+      return { text: "Denied", threadId: "thread", toolCallCount: 1 };
+    });
+    const { runtime } = fixture({ execute }, {
+      automationPort: { create, list: vi.fn(), update: vi.fn(), delete: vi.fn(), pause: vi.fn() },
+      permissionBroker: { requestPermission },
+    });
+    await expect(runtime.executeTurn("In 10 minutes, check the build")).resolves.toMatchObject({ response: "Denied" });
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(["automation", "plan", "child", "remote"] as const)("does not advertise scheduling in a %s turn", async kind => {
+    const execute = vi.fn<NativeTurnExecutor["execute"]>(async () => ({ text: "Done", threadId: "thread", toolCallCount: 0 }));
+    const runtime = createTestAgentRuntime(createSessionId("native-automation-guard"), {
+      workingDirectory: process.cwd(),
+      ...(kind === "plan" ? { mode: "plan" as const } : {}),
+      ...(kind === "child" ? { taskType: "subagent_child" as const } : {}),
+    }, {
+      eventStore: createTestSessionEventStore(),
+      nativeTurnExecutor: { execute },
+      ...(kind === "remote" ? { isRemoteWorkspace: () => true } : {}),
+      automationPort: { create: vi.fn(), list: vi.fn(), update: vi.fn(), delete: vi.fn(), pause: vi.fn() },
+    });
+    await runtime.executeTurn("Check the build", undefined, kind === "automation" ? { automationId: "schedule-1" } : undefined);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ automationTools: undefined }));
+  });
+});

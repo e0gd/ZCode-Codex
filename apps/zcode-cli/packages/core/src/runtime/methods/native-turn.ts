@@ -1,3 +1,4 @@
+import { createToolCallId, type NativeAutomationTools } from "@zcode/contracts";
 import { createMessageId, createPartId, SessionEventType } from "../deps.js";
 import type { MessageId, SessionEvent, ToolCallId, TraceContext } from "../deps.js";
 import type {
@@ -38,12 +39,63 @@ function nativeChildOutputPreview(output: string, totals?: { outputBytes?: numbe
     totalLines: totals?.outputLines ?? totalLines, totalBytes: totals?.outputBytes ?? Buffer.byteLength(output), linesEstimated: false };
 }
 
+function createNativeAutomationTools(
+  runtime: AgentRuntimeInternal,
+  input: { signal: AbortSignal; traceContext: TraceContext; automationToolDenylist?: readonly string[] },
+  model?: Model,
+): NativeAutomationTools | undefined {
+  const definitions = ["CronCreate", "CronList"].flatMap(name => {
+    if (input.automationToolDenylist?.includes(name) || runtime.config.toolDisallowlist?.includes(name)) return [];
+    const entry = runtime.registry.get(name);
+    if (!entry) return [];
+    const { description, modelInstructions } = entry.metadata;
+    return [{
+      name,
+      description: [description, ...(modelInstructions ?? []).filter(line => !line.includes("CronPauseSelf"))].join(" "),
+      inputSchema: entry.inputSchema,
+    }];
+  });
+  if (!definitions.length) return undefined;
+  let createInFlight = false;
+  let created = false;
+  return {
+    definitions,
+    async call(name, args) {
+      input.signal.throwIfAborted();
+      if (runtime.getPlanEnabled() || runtime.getMode() === "plan" || !definitions.some(tool => tool.name === name)) {
+        return { success: false, text: "Scheduled task tools are unavailable in this turn." };
+      }
+      const creating = name === "CronCreate";
+      if (creating && (createInFlight || created)) {
+        return { success: false, text: "A scheduled task creation is already in progress or completed in this turn." };
+      }
+      if (creating) createInFlight = true;
+      try {
+        const result = await runtime.executor.execute(
+          { id: createToolCallId(), name, input: args },
+          { signal: input.signal, traceContext: input.traceContext, model },
+        );
+        if (creating && result.success) created = true;
+        const content = result.modelContent ?? (result.success ? result.output : result.error?.message);
+        return {
+          success: result.success,
+          text: typeof content === "string" ? content : JSON.stringify(content) ?? "No scheduled task result.",
+        };
+      } finally {
+        if (creating) createInFlight = false;
+      }
+    },
+  };
+}
+
 /** Native provider observations enter the same persisted event stream as regular turns. */
 export async function executeNativeTurn(
   this: AgentRuntimeInternal,
   input: {
     text: string;
     canonicalInput?: string;
+    allowAutomationTools?: boolean;
+    automationToolDenylist?: readonly string[];
     attachments?: readonly ModelMessageContentBlock[];
     modelSelection?: ModelSelection;
     inputId: string;
@@ -64,6 +116,10 @@ export async function executeNativeTurn(
     providerId: input.modelSelection.providerId as Model["providerId"],
     modelId: input.modelSelection.modelId as Model["modelId"],
   } : undefined;
+  const automationTools = input.allowAutomationTools && !permission.planEnabled && permission.mode !== "plan" &&
+    this.config.taskType !== "subagent_child" && !this.config.parentSessionId && !this.isRemoteWorkspace()
+      ? createNativeAutomationTools(this, input, modelIdentity as Model | undefined)
+      : undefined;
   let streamedText = "";
   let nativeTokenUsage: NativeTokenUsageSnapshot | undefined;
   let textSegment: { partId: ReturnType<typeof createPartId>; itemId: string; text: string; startedAt: number } | undefined;
@@ -271,6 +327,7 @@ export async function executeNativeTurn(
       inputId: input.inputId,
       text: input.text,
       canonicalInput: input.canonicalInput,
+      automationTools,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       signal: input.signal,
       ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),

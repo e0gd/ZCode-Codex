@@ -29,3 +29,25 @@ Both the environment factory and direct executor validate override shape: comple
 ## Provider thread compatibility
 
 Thread provider identity is a separate compatibility invariant from the selected model provider. Existing v1 saved thread maps omit provider metadata, and existing Codex threads may have either `zcode_api` or `zcode_selected` identity. Read only the mapped thread's Codex metadata and validate its ID, canonical workspace and safe `modelProvider`; fail closed if any are missing or inconsistent. Codex 0.166 requires the app-server's startup provider to match the resumed thread, so if it differs, close the metadata-only process and initialize one with the exact saved alias before resuming. Each process configures both aliases to the current turn's resolved endpoint and credential. New threads use stable `zcode_api`. The metadata-only restart happens before input receipt or turn dispatch; never fork or replay a turn after an unknown error. RPC failures expose only the method and integer error code, never upstream message/data; malformed responses are distinct.
+
+
+## Scheduled tasks from Codex chat
+
+On both native Codex variants, a local, user-submitted root turn can create and list the current workspace's ZCode scheduled tasks. Plan turns, background and scheduled turns, and separate Team child sessions do not receive this tool surface. A create request follows the existing `CronCreate` approval, validation, workspace routing and quota checks. Relative delays use the Host clock. A successful create binds the schedule to the current ZCode conversation, so the scheduler resumes its existing execution engine. The ZCode scheduled-task page remains the management surface for edits and deletion.
+
+```mermaid
+sequenceDiagram
+    participant C as Codex root turn
+    participant R as ZCode runtime tool executor
+    participant H as ZCode Host scheduler
+    C->>R: CronCreate through authenticated turn-local MCP
+    R->>R: Validate input and apply existing permission policy
+    R->>H: automation/create with current workspace and session
+    H-->>R: Persisted schedule and next run
+    R-->>C: Tool result
+    H->>R: On due time resume bound session with automation ID
+```
+
+The Host continues to own schedule records, creation limits and dispatch. The loopback tool endpoint exists only for the active turn and is reinstalled for both new and resumed Codex threads. Desktop and remote replay use the existing ZCode tool events. A concurrent create in the same turn cannot enter the scheduler while a create is in flight. An interrupted turn does not retry an already submitted request or cancel a committed schedule.
+
+Acceptance covers creating a one-shot or recurring task, listing it in the same workspace, reusing an existing Codex thread, and excluding scheduled, plan and child turns. Invalid or denied requests must not create a schedule.

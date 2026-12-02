@@ -1,3 +1,4 @@
+import { startNativeAutomationBridge } from "./automation-bridge.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -214,6 +215,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
   }
   private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, turnPreferences: Readonly<NativeCodexTurnPreferences>, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
     let connection: CodexConnection | undefined;
+    let automationBridge: Awaited<ReturnType<typeof startNativeAutomationBridge>> | undefined;
     let catalogPath: string | undefined;
     const manualCompact = input.operation === "compact";
     let compactDispatched = false;
@@ -485,6 +487,9 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         text += p.delta;
         await emit({ type: "textDelta", itemId: id, delta: p.delta });
       } else if (message.method === "item/started" || message.method === "item/completed") {
+        const toolItem = record(message.params.item);
+        // 工具执行器已发布生命周期，跳过同一个 MCP 入口的重复投影。
+        if (automationBridge && toolItem.type === "mcpToolCall" && toolItem.server === automationBridge.name) return;
         const item = await activityWithPrompt(record(p.item), threadId);
         const id = identifier(item.id);
         if (item.type === "contextCompaction") {
@@ -657,11 +662,17 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         if (!selected || (effort !== undefined && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === effort))) throw unavailable();
         if (userInput.some(item => item.type === "image") && !selected.inputModalities.includes("image")) throw unavailable();
       }
+      if (!manualCompact && !isPlanning() && input.automationTools) {
+        automationBridge = await startNativeAutomationBridge(input.automationTools, input.signal);
+      }
+      const threadConfig = () => ({ ...resourceConfig,
+        ...(automationBridge ? { mcp_servers: { ...record(resourceConfig.mcp_servers), [automationBridge.name]: automationBridge.config } } : {}),
+        ...(resolvedModel ? { model_reasoning_effort: effort ?? null } : {}),
+        ...(catalogPath ? { model_context_window: contextWindow, model_catalog_json: catalogPath } : {}),
+      });
       const additionalContext = nativeCodexTurnContext(turnPreferences, resources.pluginReferenceWarning);
       const settings = { cwd: workspace, model, modelProvider: provider, sandbox: permission.sandbox, approvalPolicy: permission.approvalPolicy,
-        ...(resolvedModel || Object.keys(resourceConfig).length ? { config: { ...resourceConfig,
-          ...(resolvedModel ? { model_reasoning_effort: effort ?? null } : {}),
-          ...(catalogPath ? { model_context_window: contextWindow, model_catalog_json: catalogPath } : {}) } } : {}) };
+        ...(automationBridge || resolvedModel || Object.keys(resourceConfig).length ? { config: threadConfig() } : {}) };
 
       const mapPath = join(directory, "thread.json");
       let saved: Record<string, unknown> | undefined;
@@ -683,7 +694,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
           input.signal.throwIfAborted();
           connection = await connect(thread.modelProvider);
           resourceConfig = await observeLocalNativeStage("native_resource_configuration", () => configureNativeCodexResources(connection!, resources, workspace));
-          if (settings.config) Object.assign(settings.config, resourceConfig);
+          if (settings.config) Object.assign(settings.config, threadConfig());
         }
         const resumed = record(await connection.request("thread/resume", { ...settings, modelProvider: thread.modelProvider, threadId, excludeTurns: true }));
         if (record(resumed.thread).id !== threadId) throw new Error("Codex resumed a different thread.");
@@ -754,6 +765,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       if (planDelivery) await Promise.allSettled([planDelivery]);
       input.signal.removeEventListener("abort", onAbort);
       connection?.close();
+      await automationBridge?.close();
       if (catalogPath) await rm(catalogPath, { force: true });
     }
   }

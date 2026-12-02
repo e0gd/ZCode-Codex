@@ -2385,3 +2385,27 @@ describe("native Codex transport", () => {
     await expect(executor.execute(input({ inputId: "new" }))).rejects.toThrow("refusing to fork");
   });
 });
+
+
+describe("native scheduled tools across threads", () => {
+  it("configures the automation endpoint on both start and resume and closes it when each turn ends", async () => {
+    const remote = server();
+    const { executor } = await fixture();
+    const automationTools = {
+      definitions: [{ name: "CronList", description: "List the schedules", inputSchema: { type: "object" } }],
+      call: vi.fn(async () => ({ success: true, text: "No schedules" })),
+    };
+    await executor.execute(input({ inputId: "schedule-start", automationTools }));
+    await executor.execute(input({ inputId: "schedule-resume", automationTools }));
+    const starts = remote.calls.filter(call => call.method === "thread/start" || call.method === "thread/resume");
+    expect(starts.map(call => call.method)).toEqual(["thread/start", "thread/resume"]);
+    const names = [];
+    for (const call of starts) {
+      const config = call.params?.config as { mcp_servers: Record<string, { url: string }> };
+      const [name, endpoint] = Object.entries(config.mcp_servers).find(([name]) => name.startsWith("zcode_automation_"))!;
+      names.push(name);
+      await expect(fetch(endpoint.url)).rejects.toThrow();
+    }
+    expect(new Set(names).size).toBe(2);
+  });
+});

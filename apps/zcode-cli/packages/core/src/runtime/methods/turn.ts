@@ -772,6 +772,10 @@ export async function executeTurnCommand(
           const nativeResult = await executeNativeTurn.call(this, {
             text: input, inputId: options?.inputId ?? String(turnId),
             canonicalInput: options?.inputVisibility === "model-only" ? "" : displayInput,
+            allowAutomationTools: options?.inputSource === undefined && options?.inputVisibility !== "model-only" &&
+              options?.skipInputRecord !== true && !options?.automationId &&
+              runtimeInputMetadata(options?.inputPresentation)?.source !== "legacy_synthetic",
+            automationToolDenylist: options?.toolDisallowlist,
             attachments: resolvedAttachments.map(attachment => attachment.contentBlock),
             ...(nativeModelSelection ? { modelSelection: nativeModelSelection } : {}),
             signal: turnAbortSignal, traceContext: turnTraceContext,
