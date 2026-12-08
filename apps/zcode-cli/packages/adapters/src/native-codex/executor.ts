@@ -627,7 +627,10 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         args: ["app-server", "--stdio", "-c", "features.default_mode_request_user_input=true", "-c", "features.multi_agent=true", "-c", `model=${JSON.stringify(model)}`, "-c", `model_provider=${JSON.stringify(activeProvider)}`,
           ...(subscription ? nativeSubscriptionArguments() : [...new Set([...providerAliases, activeProvider])].flatMap(alias => [
             ...(baseUrl ? ["-c", `model_providers.${alias}.base_url=${JSON.stringify(baseUrl)}`] : []),
-            ...(apiModel ? ["-c", `model_providers.${alias}.name="ZCode selected provider"`, "-c", `model_providers.${alias}.wire_api="responses"`, "-c", `model_providers.${alias}.requires_openai_auth=false`, "-c", `model_providers.${alias}.supports_websockets=false`] : []),
+            ...(apiModel ? ["-c", `model_providers.${alias}.name="ZCode selected provider"`, "-c", `model_providers.${alias}.wire_api="responses"`, "-c", `model_providers.${alias}.requires_openai_auth=false`, "-c"] : []),
+            ...(apiModel || alias === "zcode_api" || alias === "zcode_selected"
+              ? ["-c", `model_providers.${alias}.supports_websockets=true`]
+              : []),
             "-c", `model_providers.${alias}.env_key="CODEX_ZCODE_API_KEY"`,
           ])),
           ...(effort !== undefined ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : []),

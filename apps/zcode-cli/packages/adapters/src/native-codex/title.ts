@@ -118,8 +118,10 @@ export async function generateNativeCodexTitle(
                         "-c",
                         `model_providers.${alias}.requires_openai_auth=false`,
                         "-c",
-                        `model_providers.${alias}.supports_websockets=false`,
                       ]
+                    : []),
+                  ...(apiModel || alias === "zcode_api" || alias === "zcode_selected"
+                    ? ["-c", `model_providers.${alias}.supports_websockets=true`]
                     : []),
                   "-c",
                   `model_providers.${alias}.env_key="CODEX_ZCODE_API_KEY"`,

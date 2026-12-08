@@ -763,7 +763,11 @@ describe("native title sampling", () => {
     expect(rpc.children.every(child => child.kill.mock.calls.length === 1)).toBe(true);
     const sampleSpawn = mock.spawn.mock.calls[1]!;
     if (auth === "subscription") { expect(sampleSpawn[2].env).not.toHaveProperty("CODEX_ZCODE_API_KEY"); expect(sampleSpawn[1]).toContain('forced_login_method="chatgpt"'); }
-    else expect(sampleSpawn[2].env.CODEX_ZCODE_API_KEY).toBe("selected-key");
+    else {
+      expect(sampleSpawn[2].env.CODEX_ZCODE_API_KEY).toBe("selected-key");
+      expect(sampleSpawn[1]).toContain("model_providers.zcode_api.supports_websockets=true");
+      expect(sampleSpawn[1]).toContain("model_providers.zcode_selected.supports_websockets=true");
+    }
   });
 
   it.each(["stale", "null", "rpc-error", "abort"])("keeps %s sampling isolated from the main turn", async outcome => {
@@ -2007,6 +2011,8 @@ describe("native Codex transport", () => {
       expect(args).toContain(`model_providers.zcode_api.base_url=${JSON.stringify(`https://${selection.providerId}.example.test/v1`)}`);
       expect(args).toContain(`model_providers.zcode_selected.base_url=${JSON.stringify(`https://${selection.providerId}.example.test/v1`)}`);
       expect(args).toContain('shell_environment_policy.exclude=["CODEX_ZCODE_API_KEY"]');
+      expect(args).toContain("model_providers.zcode_api.supports_websockets=true");
+      expect(args).toContain("model_providers.zcode_selected.supports_websockets=true");
       expect(JSON.stringify(args)).not.toContain("dummy-");
       expect(spawnOptions.env.CODEX_ZCODE_API_KEY).toBe(`dummy-${selection.providerId}`);
     }

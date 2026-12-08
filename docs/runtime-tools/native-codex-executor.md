@@ -51,3 +51,5 @@ sequenceDiagram
 The Host continues to own schedule records, creation limits and dispatch. The loopback tool endpoint exists only for the active turn and is reinstalled for both new and resumed Codex threads. Desktop and remote replay use the existing ZCode tool events. A concurrent create in the same turn cannot enter the scheduler while a create is in flight. An interrupted turn does not retry an already submitted request or cancel a committed schedule.
 
 Acceptance covers creating a one-shot or recurring task, listing it in the same workspace, reusing an existing Codex thread, and excluding scheduled, plan and child turns. Invalid or denied requests must not create a schedule.
+
+ZCode-managed Codex API providers enable Responses WebSocket by default for turns and title sampling, including the existing zcode_api and zcode_selected aliases. Codex owns incremental continuation and HTTP fallback. Each user turn starts its own app-server, so WebSocket response IDs are only available within that process. Verify that both managed aliases pass supports_websockets=true to the child process.
