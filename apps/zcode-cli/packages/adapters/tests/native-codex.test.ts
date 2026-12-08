@@ -14,6 +14,11 @@ import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecut
 import { CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
+function expectConfigOptionValues(args: readonly string[]) {
+  for (const [position, argument] of args.entries()) {
+    if (argument === "-c") expect(args[position + 1]).toMatch(/^[\w.-]+=.+$/u);
+  }
+}
 const roots: string[] = [];
 afterEach(async () => { mock.spawn.mockReset(); mock.execFile.mockReset(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
@@ -765,6 +770,7 @@ describe("native title sampling", () => {
     if (auth === "subscription") { expect(sampleSpawn[2].env).not.toHaveProperty("CODEX_ZCODE_API_KEY"); expect(sampleSpawn[1]).toContain('forced_login_method="chatgpt"'); }
     else {
       expect(sampleSpawn[2].env.CODEX_ZCODE_API_KEY).toBe("selected-key");
+      expectConfigOptionValues(sampleSpawn[1]);
       expect(sampleSpawn[1]).toContain("model_providers.zcode_api.supports_websockets=true");
       expect(sampleSpawn[1]).toContain("model_providers.zcode_selected.supports_websockets=true");
     }
@@ -2011,6 +2017,7 @@ describe("native Codex transport", () => {
       expect(args).toContain(`model_providers.zcode_api.base_url=${JSON.stringify(`https://${selection.providerId}.example.test/v1`)}`);
       expect(args).toContain(`model_providers.zcode_selected.base_url=${JSON.stringify(`https://${selection.providerId}.example.test/v1`)}`);
       expect(args).toContain('shell_environment_policy.exclude=["CODEX_ZCODE_API_KEY"]');
+      expectConfigOptionValues(args);
       expect(args).toContain("model_providers.zcode_api.supports_websockets=true");
       expect(args).toContain("model_providers.zcode_selected.supports_websockets=true");
       expect(JSON.stringify(args)).not.toContain("dummy-");

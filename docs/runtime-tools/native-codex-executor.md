@@ -53,3 +53,5 @@ The Host continues to own schedule records, creation limits and dispatch. The lo
 Acceptance covers creating a one-shot or recurring task, listing it in the same workspace, reusing an existing Codex thread, and excluding scheduled, plan and child turns. Invalid or denied requests must not create a schedule.
 
 ZCode-managed Codex API providers enable Responses WebSocket by default for turns and title sampling, including the existing zcode_api and zcode_selected aliases. Codex owns incremental continuation and HTTP fallback. Each user turn starts its own app-server, so WebSocket response IDs are only available within that process. Verify that both managed aliases pass supports_websockets=true to the child process.
+
+Every app-server -c option must be followed by its key=value argument. Verify the full managed provider argument list in adapter tests and run a packaged app-server turn to exercise the native argument parser.

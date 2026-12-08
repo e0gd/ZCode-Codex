@@ -117,7 +117,6 @@ export async function generateNativeCodexTitle(
                         `model_providers.${alias}.wire_api="responses"`,
                         "-c",
                         `model_providers.${alias}.requires_openai_auth=false`,
-                        "-c",
                       ]
                     : []),
                   ...(apiModel || alias === "zcode_api" || alias === "zcode_selected"
