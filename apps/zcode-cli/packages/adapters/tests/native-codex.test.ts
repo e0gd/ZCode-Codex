@@ -11,7 +11,7 @@ import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProvid
 const mock = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mock.spawn, execFile: mock.execFile }));
 import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary, resolveNativeCodexModelConfig } from "../src/native-codex/index.js";
-import { CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
+import { ResponsesContinuationGuard, matchesResponsesRelayHost, CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
 function expectConfigOptionValues(args: readonly string[]) {
@@ -19,6 +19,34 @@ function expectConfigOptionValues(args: readonly string[]) {
     if (argument === "-c") expect(args[position + 1]).toMatch(/^[\w.-]+=.+$/u);
   }
 }
+it("matches only the configured Responses relay hostname", () => {
+  const host = "gateway.example.test";
+  expect(matchesResponsesRelayHost("https://gateway.example.test/v1", host)).toBe(true);
+  expect(matchesResponsesRelayHost("https://GATEWAY.EXAMPLE.TEST.:443/v1", " GATEWAY.EXAMPLE.TEST. ")).toBe(true);
+  expect(matchesResponsesRelayHost("https://other.example.test/gateway.example.test", host)).toBe(false);
+  expect(matchesResponsesRelayHost("https://gateway.example.test.other.test/v1", host)).toBe(false);
+  expect(matchesResponsesRelayHost("https://gateway.example.test/v1", undefined)).toBe(false);
+  expect(matchesResponsesRelayHost(undefined, host)).toBe(false);
+});
+it.each([
+  { previous: "last", tokens: 220100, rejects: undefined },
+  { previous: "last", tokens: 173, rejects: "continuation_input_collapsed" },
+  { previous: "unrelated", tokens: 173, rejects: "reference_mismatch" },
+])("checks continuation references and withholds context-loss output", ({ previous, tokens, rejects }) => {
+  const guard = new ResponsesContinuationGuard();
+  const last = Buffer.from("last");
+  const delta = Buffer.from("delta");
+  const completed = Buffer.from("completed");
+  guard.request({ type: "response.create" });
+  expect(guard.response({ type: "response.completed", response: { id: "last", usage: { input_tokens: 220000 } } }, last).frames).toEqual([[last, false]]);
+  const request = guard.request({ type: "response.create", previous_response_id: previous });
+  if (rejects === "reference_mismatch") { expect(request.reject).toBe(rejects); return; }
+  expect(request.reject).toBeUndefined();
+  expect(guard.response({ type: "response.output_text.delta" }, delta).frames).toEqual([]);
+  const result = guard.response({ type: "response.completed", response: { id: "next", usage: { input_tokens: tokens } } }, completed);
+  expect(result.reject).toBe(rejects);
+  expect(result.frames).toEqual(rejects ? [] : [[delta, false], [completed, false]]);
+});
 const roots: string[] = [];
 afterEach(async () => { mock.spawn.mockReset(); mock.execFile.mockReset(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 

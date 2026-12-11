@@ -55,3 +55,14 @@ Acceptance covers creating a one-shot or recurring task, listing it in the same 
 ZCode-managed Codex API providers enable Responses WebSocket by default for turns and title sampling, including the existing zcode_api and zcode_selected aliases. Codex owns incremental continuation and HTTP fallback. Each user turn starts its own app-server, so WebSocket response IDs are only available within that process. Verify that both managed aliases pass supports_websockets=true to the child process.
 
 Every app-server -c option must be followed by its key=value argument. Verify the full managed provider argument list in adapter tests and run a packaged app-server turn to exercise the native argument parser.
+
+An administrator can set `ZCODE_RESPONSES_RELAY_HOST` in the local runtime environment to the exact hostname of an HTTPS Responses endpoint that needs continuation checks. Turn execution and title sampling start a private loopback relay for that hostname. With the setting unset, requests go directly to the configured provider. The relay checks that a continuation references the last completed response on the same connection. It buffers incremental replies until completion and rejects explicit lookup errors or an abrupt drop in reported input usage. Codex reconnects and resends the model request with existing tool results. The relay forwards HTTP fallback and compaction to the configured endpoint.
+
+For HTTP Responses and compaction, the relay gzips unencoded JSON bodies of at least 256 KiB
+when compression reduces their size. The receiver must see the same JSON bytes
+as it would with the existing image size guard. Preserve incoming content
+encodings and small requests. On a compression failure forward the original
+representation, with no second upstream request. The relay owns this encoding
+step. Session history, transport selection and retry policy stay with the native
+engine. Verification covers both first-turn and continued payloads, declared
+content length and encoding, and header and completion timing.

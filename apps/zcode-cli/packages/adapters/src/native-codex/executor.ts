@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, NativeCodexReasoningEffort, NativeTurnApproval, NativeTurnEvent, NativeTurnExecutor } from "@zcode/contracts";
 import type { Provider, ProviderModel } from "@zcode/provider";
 import { compileModelOptionMap } from "@zcode/model-option-map";
-import { CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
+import { startNativeCodexResponsesGuard, CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
 import { ASK_USER_QUESTION_TOOL_NAME, EXIT_PLAN_MODE_TOOL_NAME, ExitPlanModeInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { beginLocalNativeStage, observeLocalNativeStage, recordLocalNativeOutput } from "@zcode/contracts";
 import { admitNativeCodexInput, materializeNativeCodexInput } from "./attachments.js";
@@ -216,6 +216,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
   private async run(input: ExecuteInput, workspace: string, directory: string, configOverrides: string[], resolvedModel: NativeCodexModelConfig | undefined, userInput: Array<Record<string, unknown>>, turnPreferences: Readonly<NativeCodexTurnPreferences>, resources: PreparedNativeCodexResources, lock: NativeProcessLock): ReturnType<NativeTurnExecutor["execute"]> {
     let connection: CodexConnection | undefined;
     let automationBridge: Awaited<ReturnType<typeof startNativeAutomationBridge>> | undefined;
+    let responsesGuard: Awaited<ReturnType<typeof startNativeCodexResponsesGuard>>;
     let catalogPath: string | undefined;
     const manualCompact = input.operation === "compact";
     let compactDispatched = false;
@@ -618,6 +619,10 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       }
       catalogPath = await prepareNativeContextCatalog(this.options, model, contextWindow, directory, input.signal, atomicWrite);
       input.signal.throwIfAborted();
+      responsesGuard = await startNativeCodexResponsesGuard(
+        baseUrl, (this.options.env ?? process.env).ZCODE_RESPONSES_RELAY_HOST,
+      );
+      const requestBaseUrl = responsesGuard?.baseUrl ?? baseUrl;
       const providerAliases = apiModel ? [...new Set(["zcode_api", "zcode_selected", provider])] : [provider];
       const connect = async (activeProvider: string) => {
       await lock.beforeSpawn();
@@ -626,7 +631,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
         // Codex 默认模式会在进程内拒绝 request_user_input；桥接实现后须显式开放该能力。
         args: ["app-server", "--stdio", "-c", "features.default_mode_request_user_input=true", "-c", "features.multi_agent=true", "-c", `model=${JSON.stringify(model)}`, "-c", `model_provider=${JSON.stringify(activeProvider)}`,
           ...(subscription ? nativeSubscriptionArguments() : [...new Set([...providerAliases, activeProvider])].flatMap(alias => [
-            ...(baseUrl ? ["-c", `model_providers.${alias}.base_url=${JSON.stringify(baseUrl)}`] : []),
+            ...(requestBaseUrl ? ["-c", `model_providers.${alias}.base_url=${JSON.stringify(requestBaseUrl)}`] : []),
             ...(apiModel ? ["-c", `model_providers.${alias}.name="ZCode selected provider"`, "-c", `model_providers.${alias}.wire_api="responses"`, "-c", `model_providers.${alias}.requires_openai_auth=false`] : []),
             ...(apiModel || alias === "zcode_api" || alias === "zcode_selected"
               ? ["-c", `model_providers.${alias}.supports_websockets=true`]
@@ -768,6 +773,7 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       if (planDelivery) await Promise.allSettled([planDelivery]);
       input.signal.removeEventListener("abort", onAbort);
       connection?.close();
+      responsesGuard?.close();
       await automationBridge?.close();
       if (catalogPath) await rm(catalogPath, { force: true });
     }

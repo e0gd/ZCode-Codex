@@ -1,3 +1,10 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
+import { request } from "node:https";
+import { debuglog } from "node:util";
+import WebSocket, { WebSocketServer, type RawData } from "ws";
+import { compressResponsesUpload, decodeResponsesBody, encodeResponsesBody, optimizeResponsesBody, responsesHttpLimit, responsesWebSocketLimit } from "./responses-body.js";
+
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import type { NativeSubagentItem, NativeSubagentUpdate } from "@zcode/contracts";
@@ -9,6 +16,12 @@ const nativeRpcStages = {
   "thread/resume": "native_thread_resume",
   "turn/start": "native_turn_dispatch",
 } as const;
+
+// 该网关对失效的续传引用仍返回成功，导致工具结果脱离历史。
+export function matchesResponsesRelayHost(baseUrl: string | undefined, relayHost: string | undefined): boolean {
+  return Boolean(baseUrl && relayHost &&
+    new URL(baseUrl).hostname.replace(/\.$/u, "") === relayHost.trim().toLowerCase().replace(/\.$/u, ""));
+}
 
 type RecordValue = Record<string, unknown>;
 export interface NativeTranscriptRecord { turnId?: string; item: RecordValue }
@@ -499,4 +512,247 @@ export class CodexConnection {
     this.pending.clear();
     this.child.kill();
   }
+}
+
+type GuardFrame = {
+  type?: string;
+  previous_response_id?: unknown;
+  generate?: boolean;
+  response?: { id?: string; usage?: { input_tokens?: number }; error?: { code?: string } };
+  error?: { code?: string };
+  code?: string;
+};
+
+const minBaselineInput = 8000;
+const maxCollapsedInput = 512;
+const maxBufferedBytes = 8 * 1024 * 1024;
+
+// One instance per socket. Reference IDs and response frames stay in memory.
+export class ResponsesContinuationGuard {
+  #last?: { id: string; input?: number };
+  #pending?: { checked: boolean; warmup: boolean; frames: Array<[Buffer, boolean]>; bytes: number };
+  #invalid = false;
+
+  request(frame: GuardFrame | undefined): { reject?: string; forward?: boolean } {
+    if (this.#invalid || this.#pending) return this.#reject('overlapping_request');
+    if (frame?.type !== 'response.create') return { forward: true };
+    const previous = frame.previous_response_id;
+    if (previous != null && (typeof previous !== 'string' || !previous || previous !== this.#last?.id)) {
+      return this.#reject('reference_mismatch');
+    }
+    this.#pending = { checked: previous != null, warmup: frame.generate === false, frames: [], bytes: 0 };
+    return { forward: true };
+  }
+
+  response(frame: GuardFrame | undefined, data: Buffer, binary = false): { reject?: string; frames?: Array<[Buffer, boolean]> } {
+    if (this.#invalid) return { frames: [] };
+    const pending = this.#pending;
+    if (!pending) return { frames: [[data, binary]] };
+    const type = frame?.type;
+    if (type === 'error' || type === 'response.failed' || type === 'response.incomplete') {
+      this.#pending = undefined;
+      this.#last = undefined;
+      const error = frame?.error ?? frame?.response?.error;
+      if (pending.checked && (error?.code ?? frame?.code) === 'previous_response_not_found') {
+        return this.#reject('reference_not_found');
+      }
+      return { frames: [[data, binary]] };
+    }
+    if (pending.checked) {
+      pending.bytes += data.length;
+      if (pending.bytes > maxBufferedBytes) return this.#reject('continuation_buffer_limit');
+      pending.frames.push([data, binary]);
+    }
+    if (type !== 'response.completed') return { frames: pending.checked ? [] : [[data, binary]] };
+    const response = frame?.response;
+    const input = response?.usage?.input_tokens;
+    const lastInput = this.#last?.input;
+    if (pending.checked && typeof lastInput === "number" && typeof input === "number" && Number.isSafeInteger(lastInput) && lastInput >= minBaselineInput &&
+        Number.isSafeInteger(input) && input >= 0 && input <= maxCollapsedInput && input * 20 <= lastInput) {
+      return this.#reject('continuation_input_collapsed');
+    }
+    // A warmup may have no usage, but its ID can still be referenced.
+    this.#last = typeof response?.id === 'string' && response.id
+      ? { id: response.id, input: pending.warmup ? undefined : input }
+      : undefined;
+    this.#pending = undefined;
+    return { frames: pending.checked ? pending.frames : [[data, binary]] };
+  }
+  #reject(reason: string) {
+    this.#pending = undefined;
+    this.#last = undefined;
+    this.#invalid = true;
+    return { reject: reason, frames: [] };
+  }
+}
+
+const debugResponses = debuglog("zcode-responses");
+const responseHandshakeHeaders = ["x-codex-turn-state", "x-request-id", "x-codex-websocket-max-message-bytes"] as const;
+
+function upstreamHeaders(headers: IncomingHttpHeaders, host: string) {
+  const forwarded: IncomingHttpHeaders = { ...headers, host };
+  for (const key of Object.keys(forwarded)) {
+    if (/^(connection|upgrade|keep-alive|proxy-.*|transfer-encoding|sec-websocket-.*)$/i.test(key)) delete forwarded[key];
+  }
+  return forwarded;
+}
+function parseResponseFrame(data: RawData): GuardFrame | undefined {
+  try { return JSON.parse(data.toString()); } catch { return undefined; }
+}
+
+export async function startNativeCodexResponsesGuard(baseUrl: string | undefined, relayHost: string | undefined) {
+  if (!baseUrl || !matchesResponsesRelayHost(baseUrl, relayHost)) return undefined;
+  const upstream = new URL(baseUrl);
+  if (upstream.protocol !== "https:") throw new Error("The Responses relay requires an HTTPS endpoint.");
+  const prefix = "/" + randomUUID();
+  const endpoint = (suffix: string) => new URL(upstream.href.replace(/\/$/u, "") + suffix);
+  const server = createServer((req, res) => {
+    const suffix = req.url?.slice(prefix.length);
+    if (!req.url?.startsWith(prefix + "/") || req.method !== "POST" ||
+      (suffix !== "/responses" && suffix !== "/responses/compact")) {
+      res.writeHead(404).end();
+      return;
+    }
+    const sendError = (status: number, code: string, message: string) => {
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { code, message } }));
+    };
+    const forward = async () => {
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        bytes += chunk.length;
+        if (bytes > responsesHttpLimit) {
+          req.resume();
+          sendError(413, "payload_too_large", "The Responses request exceeds the local body limit.");
+          return;
+        }
+        chunks.push(chunk);
+      }
+      const body = Buffer.concat(chunks, bytes);
+      const encoding = req.headers["content-encoding"]?.trim().toLowerCase();
+      const decoded = await decodeResponsesBody(body, encoding);
+      const optimized = decoded && await optimizeResponsesBody(decoded);
+      const changed = optimized !== undefined && optimized !== decoded;
+      const prepared = changed ? await encodeResponsesBody(optimized, encoding) : body;
+      const preparedEncoding = changed && prepared === optimized ? undefined : encoding;
+      const payload = await compressResponsesUpload(
+        prepared, preparedEncoding, req.headers["content-type"],
+      );
+      const headers = upstreamHeaders(req.headers, upstream.host);
+      if (payload !== prepared) headers["content-encoding"] = "gzip";
+      else if (changed && preparedEncoding === undefined) delete headers["content-encoding"];
+      headers["content-length"] = String(payload.length);
+      if (changed) debugResponses("HTTP request resized from %d to %d bytes", decoded?.length, payload.length);
+      if (res.destroyed) return;
+      const outgoing = request(endpoint(suffix), { method: "POST", headers }, incoming => {
+        res.writeHead(incoming.statusCode ?? 502, upstreamHeaders(incoming.headers, upstream.host));
+        incoming.on("error", () => res.destroy());
+        incoming.pipe(res);
+      });
+      res.once("close", () => outgoing.destroy());
+      outgoing.on("error", () => {
+        if (res.headersSent) res.destroy();
+        else res.writeHead(502).end();
+      });
+      outgoing.end(payload);
+    };
+    void forward().catch(error => {
+      if (res.destroyed) return;
+      if (res.headersSent) { res.destroy(); return; }
+      if (record(error).code === "ERR_BUFFER_TOO_LARGE") {
+        sendError(413, "payload_too_large", "The decoded Responses request exceeds the local body limit.");
+      } else {
+        sendError(400, "invalid_request", "Unable to read the local Responses request.");
+      }
+    });
+  });
+  const relay = new WebSocketServer({ noServer: true, maxPayload: responsesHttpLimit });
+  const upstreamHandshakes = new WeakMap<IncomingMessage, IncomingHttpHeaders>();
+  relay.on("headers", (headers, request) => {
+    const upstreamHeaders = upstreamHandshakes.get(request);
+    for (const key of responseHandshakeHeaders) {
+      const value = upstreamHeaders?.[key];
+      if (typeof value === "string" && /^[\x20-\x7e]{1,4096}$/u.test(value)) headers.push(key + ": " + value);
+    }
+  });
+  const remotes = new Set<WebSocket>();
+  server.on("upgrade", (request, socket, head) => {
+    if (request.headers.origin || request.url !== prefix + "/responses") { socket.destroy(); return; }
+    const url = endpoint("/responses");
+    url.protocol = "wss:";
+    const remote = new WebSocket(url, {
+      headers: upstreamHeaders(request.headers, upstream.host), handshakeTimeout: 12_000, maxPayload: responsesWebSocketLimit,
+    });
+    remotes.add(remote);
+    let upgraded = false;
+    socket.once("close", () => remote.terminate());
+    remote.once("close", () => { remotes.delete(remote); if (!upgraded && !socket.destroyed) socket.end(); });
+    remote.on("error", () => { if (remote.readyState !== WebSocket.OPEN && !socket.destroyed) socket.end(); });
+    remote.once("unexpected-response", (_request, reply) => {
+      reply.resume();
+      const status = reply.statusCode ?? 502;
+      socket.end("HTTP/1.1 " + status + " Upstream response\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      remote.terminate();
+    });
+    remote.once("upgrade", reply => upstreamHandshakes.set(request, reply.headers));
+    remote.once("open", () => {
+      if (socket.destroyed) { remote.terminate(); return; }
+      upgraded = true;
+      relay.handleUpgrade(request, socket, head, local => {
+        const guard = new ResponsesContinuationGuard();
+        const reject = (reason: string) => {
+          // Codex rebuilds the model request, including the existing tool output, after reconnect.
+          debugResponses("WebSocket retry: %s", reason);
+          local.close(1011, reason);
+          remote.terminate();
+        };
+        local.on("message", (data, binary) => {
+          const payload = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+          const parsed = parseResponseFrame(payload);
+          const decision = guard.request(parsed);
+          if (decision.reject) { reject(decision.reject); return; }
+          const forward = async () => {
+            const body = parsed?.type === "response.create" ? await optimizeResponsesBody(payload, parsed) : payload;
+            if (local.readyState !== WebSocket.OPEN) return;
+            if (body !== payload) debugResponses("WebSocket request resized from %d to %d bytes", payload.length, body.length);
+            if (body.length > responsesWebSocketLimit) {
+              debugResponses("WebSocket request exceeds limit: %d bytes", body.length);
+              local.close(1009, "Responses request exceeds WebSocket limit");
+              return;
+            }
+            if (remote.readyState === WebSocket.OPEN) remote.send(body, { binary });
+            else reject("upstream_unavailable");
+          };
+          void forward().catch(() => reject("request_processing_failed"));
+        });
+        remote.on("message", (data, binary) => {
+          if (local.readyState !== WebSocket.OPEN) return;
+          const decision = guard.response(parseResponseFrame(data), Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer), binary);
+          if (decision.reject) reject(decision.reject);
+          else for (const [frame, isBinary] of decision.frames ?? []) local.send(frame, { binary: isBinary });
+        });
+        remote.once("close", (code, reason) => {
+          if (local.readyState === WebSocket.OPEN) local.close(code === 1006 || code === 1005 || code === 1015 ? 1011 : code, reason);
+        });
+        local.once("close", () => remote.terminate());
+        local.on("error", () => remote.terminate());
+      });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.removeListener("error", reject); resolve(); });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Responses guard has no TCP address.");
+  return {
+    baseUrl: "http://127.0.0.1:" + address.port + prefix,
+    close() {
+      for (const local of relay.clients) local.terminate();
+      for (const remote of remotes) remote.terminate();
+      relay.close();
+      server.close();
+      server.closeAllConnections();
+    },
+  };
 }

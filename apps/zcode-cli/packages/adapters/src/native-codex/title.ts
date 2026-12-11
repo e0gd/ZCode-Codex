@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { NativeCodexModelResolver, NativeTurnExecutor } from "@zcode/contracts";
-import { CodexConnection, identifier, record } from "./connection.js";
+import { startNativeCodexResponsesGuard, CodexConnection, identifier, record } from "./connection.js";
 import { acquireNativeProcessLock } from "./process-lock.js";
 import {
   nativeSubscriptionArguments,
@@ -87,6 +87,10 @@ export async function generateNativeCodexTitle(
     if (!/^[A-Za-z0-9_-]+$/.test(provider))
       throw new Error("Invalid native Codex provider identifier.");
     let connection: CodexConnection | undefined;
+    const responsesGuard = await startNativeCodexResponsesGuard(
+      baseUrl, (options.env ?? process.env).ZCODE_RESPONSES_RELAY_HOST,
+    );
+    const requestBaseUrl = responsesGuard?.baseUrl ?? baseUrl;
     const onAbort = () => connection?.close(abortError());
     signal.addEventListener("abort", onAbort, { once: true });
     const connect = async (activeProvider: string) => {
@@ -106,8 +110,8 @@ export async function generateNativeCodexTitle(
             ? nativeSubscriptionArguments()
             : [...new Set([provider, activeProvider, "zcode_api", "zcode_selected"])].flatMap(
                 (alias) => [
-                  ...(baseUrl
-                    ? ["-c", `model_providers.${alias}.base_url=${JSON.stringify(baseUrl)}`]
+                  ...(requestBaseUrl
+                    ? ["-c", `model_providers.${alias}.base_url=${JSON.stringify(requestBaseUrl)}`]
                     : []),
                   ...(apiModel
                     ? [
@@ -234,6 +238,7 @@ export async function generateNativeCodexTitle(
     } finally {
       signal.removeEventListener("abort", onAbort);
       connection?.close();
+      responsesGuard?.close();
     }
   } finally {
     await lock.release();
