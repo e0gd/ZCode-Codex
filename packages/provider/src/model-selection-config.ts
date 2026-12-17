@@ -56,6 +56,11 @@ export function resolveInitialModelSelection(input: {
   return { source: "none" };
 }
 
+/** Persistent 是显式启用的持续执行模式，不是追加到菜单后就应默认使用的更高推理档位。 */
+export function defaultReasoningEffort(levels: readonly string[]): string | undefined {
+  return levels.findLast((level) => level !== "persistent");
+}
+
 /** 仅在用户主动选模型或全新初始化时构造最高档；不能用于恢复/重解析已有选择。 */
 export function completeNewModelSelection(
   registry: ModelSelectionCompletionView,
@@ -64,7 +69,8 @@ export function completeNewModelSelection(
   const model = registry.providers
     .find((provider) => provider.providerId === selection.providerId)
     ?.models.find((candidate) => candidate.modelId === selection.modelId);
-  const reasoningLevel = model?.config.optionSpecs.reasoningLevel.values.at(-1);
+  const reasoningLevel =
+    model && defaultReasoningEffort(model.config.optionSpecs.reasoningLevel.values);
   if (!reasoningLevel) return undefined;
   return {
     providerId: selection.providerId,

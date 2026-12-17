@@ -10,7 +10,7 @@ import { createRootTraceContext, nativeCodexProviderErrorCode, nativeCodexProvid
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mock.spawn, execFile: mock.execFile }));
-import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary, resolveNativeCodexModelConfig } from "../src/native-codex/index.js";
+import { NativeCodexExecutor, createNativeCodexExecutor, createNativeCodexExecutorFromEnv, discoverNativeCodexBinary, getNativeCodexPersistentModels, resolveNativeCodexModelConfig } from "../src/native-codex/index.js";
 import { ResponsesContinuationGuard, matchesResponsesRelayHost, CodexConnection, NativeChildObserver, nativeNotificationForDelivery, nativeToolInput, nativeToolName, nativeToolOutput } from "../src/native-codex/connection.js";
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
@@ -210,6 +210,69 @@ describe("native plans through app-server", () => {
   });
 });
 
+async function bundledEfforts(binary: string, slug: string, efforts: string[]) {
+  await writeFile(binary, "fixture executable");
+  mock.execFile.mockImplementation((_file, _args, _options, cb) =>
+    cb(null, JSON.stringify({ models: [{ slug, supported_reasoning_levels: efforts.map(effort => ({ effort })) }] }), ""));
+}
+
+describe("native Persistent capability", () => {
+  it("uses the actual executable's offline catalog, rechecking after replacement", async () => {
+    const { options } = await fixture();
+    const env = { ZCODE_CODEX_BINARY: options.binaryPath, ZCODE_CODEX_HOME: options.codexHome };
+    expect(await getNativeCodexPersistentModels(env)).toEqual([]);
+    await bundledEfforts(options.binaryPath, "future-model", ["high", "persistent"]);
+    await chmod(options.binaryPath, 0o700);
+    expect(await getNativeCodexPersistentModels(env)).toEqual(["future-model"]);
+    expect(mock.spawn).not.toHaveBeenCalled();
+    expect(mock.execFile.mock.calls[0]?.[1]).toEqual(["debug", "models", "--bundled"]);
+    await writeFile(options.binaryPath, "older binary with a different identity");
+    mock.execFile.mockImplementation((_file, _args, _options, cb) =>
+      cb(null, '{"models":[{"slug":"future-model","supported_reasoning_levels":[{"effort":"max"}]}]}', ""));
+    expect(await getNativeCodexPersistentModels(env)).toEqual([]);
+    expect(mock.execFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed when an old CLI lacks the catalog command without poisoning later probes", async () => {
+    const { options } = await fixture();
+    await writeFile(options.binaryPath, "fixture executable");
+    await chmod(options.binaryPath, 0o700);
+    const env = { ZCODE_CODEX_BINARY: options.binaryPath, ZCODE_CODEX_HOME: options.codexHome };
+    mock.execFile.mockImplementationOnce((_file, _args, _options, cb) => cb(new Error("old CLI"), "", ""));
+    mock.execFile.mockImplementationOnce((_file, _args, _options, cb) => cb(null, '{"models":[{"slug":"future","supported_reasoning_levels":[{"effort":"persistent"}]}]}', ""));
+    expect(await getNativeCodexPersistentModels(env)).toEqual([]);
+    expect(await getNativeCodexPersistentModels(env)).toEqual(["future"]);
+  });
+
+  it.each([undefined, 272_000])("preserves Persistent on a supported API turn with window %s", async contextWindow => {
+    const { options } = await fixture();
+    const rpc = server();
+    const modelId = "future-model";
+    await bundledEfforts(options.binaryPath, modelId, ["persistent"]);
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({
+      modelId, contextWindow, reasoningEffort: "persistent", apiKey: "test", baseUrl: "https://example.test/v1",
+    }) });
+    await executor.execute(input({ modelSelection: { providerId: "api", modelId, options: { reasoningLevel: "persistent" } } }));
+    expect(mock.execFile).toHaveBeenCalledTimes(1);
+    expect(rpc.calls.find(call => call.method === "turn/start")?.params).toMatchObject({
+      effort: "persistent", collaborationMode: { settings: { reasoning_effort: "persistent" } },
+    });
+  });
+
+  it.each([
+    ["model", ["max"]], ["model-preview", ["persistent"]], ["vendor/model", ["persistent"]],
+  ] as const)("rejects unsupported CLI or inexact model %s before dispatch", async (modelId, levels) => {
+    const { options } = await fixture();
+    await bundledEfforts(options.binaryPath, "model", [...levels]);
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({
+      modelId, reasoningEffort: "persistent", apiKey: "test", baseUrl: "https://example.test/v1",
+    }) });
+    await expect(executor.execute(input({ modelSelection: { providerId: "api", modelId, options: { reasoningLevel: "persistent" } } })))
+      .rejects.toMatchObject({ code: "NATIVE_CODEX_PERSISTENT_UNAVAILABLE" });
+    expect(mock.spawn).not.toHaveBeenCalled();
+  });
+});
+
 describe("native selected-model context", () => {
   // 此处只提供翻译器使用的已授权 Registry 字段；Provider 完整性由 Registry 自己验证。
   function registryFacts(contextWindow: number, subscription = false, disabled = false) {
@@ -219,6 +282,18 @@ describe("native selected-model context", () => {
     const model = { modelId: selection.modelId, config: { properties: { contextWindow }, optionSpecs: { reasoningLevel: { values: [selection.options.reasoningLevel], map: disabled ? "{}" : '{"reasoning":{"effort":reasoningLevel}}' } } } } as Parameters<typeof resolveNativeCodexModelConfig>[2];
     return { selection, provider, model };
   }
+
+  it("only accepts Persistent when explicitly selected and faithfully mapped", () => {
+    const { selection, provider, model } = registryFacts(500000);
+    const pick = { ...selection, options: { reasoningLevel: "persistent" } };
+    const resolve = (map: string, selected = pick) => resolveNativeCodexModelConfig(selected, provider,
+      { ...model, config: { ...model.config, optionSpecs: { ...model.config.optionSpecs,
+        reasoningLevel: { values: ["high", "persistent"], map } } } });
+    expect(() => resolveNativeCodexModelConfig(pick, provider, model)).toThrow("not supported");
+    expect(resolve('{"reasoning":{"effort":reasoningLevel}}').reasoningEffort).toBe("persistent");
+    expect(() => resolve('{"reasoning":{"effort":"high"}}')).toThrow("Persistent");
+    expect(() => resolve('{"reasoning":{"effort":"persistent"}}', selection)).toThrow("Persistent");
+  });
 
   it.each([false, true])("translates the configured API window, including disabled reasoning (%s)", disabled => {
     const { selection, provider, model } = registryFacts(1_000_000, false, disabled);
@@ -904,6 +979,32 @@ describe("native ChatGPT subscription execution", () => {
     await expect(executor.execute(input({ modelSelection: selection }))).rejects.toThrow("unavailable for the current ChatGPT subscription");
     expect(rpc.calls.some(call => call.method === "turn/start")).toBe(false);
   });
+  it("does not trust a cached subscription level when the installed CLI lacks Persistent", async () => {
+    const { options } = await fixture();
+    await bundledEfforts(options.binaryPath, model.model, ["high"]);
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({ ...resolved, reasoningEffort: "persistent" }) });
+    await expect(executor.execute(input({ modelSelection: { ...selection, options: { reasoningLevel: "persistent" } } })))
+      .rejects.toMatchObject({ code: "NATIVE_CODEX_PERSISTENT_UNAVAILABLE" });
+    expect(mock.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("requires both CLI and live account support for Persistent (account=%s)", async enabled => {
+    const { options } = await fixture();
+    await bundledEfforts(options.binaryPath, model.model, ["persistent"]);
+    const rpc = accountServer(true, enabled ? [{ ...model, supportedReasoningEfforts: [
+      ...model.supportedReasoningEfforts, { reasoningEffort: "persistent", description: "Persistent" },
+    ] }] : [model]);
+    const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({ ...resolved, reasoningEffort: "persistent" }) });
+    const run = executor.execute(input({ modelSelection: { ...selection, options: { reasoningLevel: "persistent" } } }));
+    if (enabled) {
+      await run;
+      expect(rpc.calls.find(call => call.method === "turn/start")?.params).toMatchObject({ effort: "persistent" });
+    } else {
+      await expect(run).rejects.toThrow("unavailable for the current ChatGPT subscription");
+      expect(rpc.calls.some(call => call.method === "turn/start")).toBe(false);
+    }
+  });
+
   it.each(["max", "ultra", "future-effort"])("preserves the official catalog's %s reasoning effort", async effort => {
     const rpc = accountServer(true, [{ ...model, supportedReasoningEfforts: [{ reasoningEffort: effort, description: "Official effort" }], defaultReasoningEffort: effort }]);
     const { options } = await fixture(); const executor = new NativeCodexExecutor({ ...options, resolveModel: async () => ({ ...resolved, reasoningEffort: effort }) });

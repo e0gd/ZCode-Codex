@@ -85,6 +85,8 @@ export class ApiProviderModelRuntime {
     // 输出预算属于单次请求，由 Agent 执行链显式决定，不能在 ModelFactory 中静默绑定。
     // Selection 已在上面的 Registry 边界完成校验，Factory 不再承担任何缺省修复。
     const normalReasoningLevel = target.selection.options!.reasoningLevel!;
+    // 旧草稿可能跨引擎恢复；不能把 Codex 的持续执行模式当作 SDK 的推理强度发送。
+    if (normalReasoningLevel === "persistent") throw new Error("Persistent is available only in Codex projects.");
     return this.#modelAdapter.createModel({
       providerId: provider.providerId,
       modelId: registryModel.modelId,

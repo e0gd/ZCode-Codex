@@ -65,6 +65,8 @@ for (const width of [390, 1200]) {
         const errors = [];
         page.on("pageerror", (error) => errors.push(String(error)));
         page.setDefaultTimeout(10000);
+        // Vite may need to optimize dependencies on the first navigation.
+        page.setDefaultNavigationTimeout(60_000);
         const activate = (locator) => (width === 390 ? locator.tap() : locator.click());
         const waitValue = async (value) => {
           await page.waitForFunction(
@@ -85,6 +87,7 @@ for (const width of [390, 1200]) {
                 "极高",
                 "最高",
                 "极致",
+                "持续执行",
                 "极高",
                 "极高",
                 "Provider default",
@@ -98,6 +101,7 @@ for (const width of [390, 1200]) {
                 "Extra high",
                 "Max",
                 "Ultra",
+                "Persistent",
                 "Extra high",
                 "Extra high",
                 "Provider default",
@@ -127,6 +131,9 @@ for (const width of [390, 1200]) {
           assert.equal(await trigger.getAttribute("aria-label"), label[7]);
 
           // 使用生产快捷键 hook；这里的顺序能区分配置顺序与旧名称排序。
+          await page.keyboard.press("Control+t");
+          await waitValue("persistent");
+          assert.equal(await trigger.getAttribute("aria-label"), label[8]);
           await page.keyboard.press("Control+t");
           await waitValue("extra-high");
           assert.equal(await trigger.getAttribute("aria-expanded"), "false");

@@ -20,6 +20,12 @@ The standard Windows package embeds the same seven 16–256 px, 32-bit icon fram
 
 In **Settings → Manage Models**, set the context window for the selected Responses API provider and model. On the next turn, ZCode applies that capacity to Codex using a session-local model catalog. The usage indicator reports Codex's usable window: a configured 1,000,000 typically shows 950,000 with Codex's 95% budget. This controls local budgeting; the API provider still enforces its own limit. ChatGPT subscription sessions keep the official model catalog and limits.
 
+## Persistent mode (source)
+
+Persistent uses the executing Host's official Codex CLI and only appears for
+a supported model and reasoning configuration in a Codex project. See
+[requirements and provider setup](docs/runtime-tools/native-codex-executor.md#official-persistent-mode).
+
 ## Build from source
 
 Use the Node.js and pnpm versions in `mise.toml`:

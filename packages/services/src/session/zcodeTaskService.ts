@@ -198,6 +198,7 @@ export interface IZCodeTaskService {
 
   /** Codex 草稿态预热前的网络检查，用于提前提醒 chatgpt.com 不可达 */
   checkCodexConnectivity(): Promise<ZCodeCodexConnectivityCheckResult>;
+  getCodexPersistentModels?(): Promise<readonly string[]>;
   codexAccount?(params: CodexAccountCommand & { workspacePath: string; workspaceIdentity?: string }): Promise<CodexAccountState>;
 
   // ---- Task/Session 管理 ----

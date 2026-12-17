@@ -22,11 +22,66 @@ export interface ModelProviderGroupLabelOptions {
   chatgptSubscriptionLabel?: string;
 }
 
+/** 供应商目录跨引擎共享；Persistent 的实际能力属于执行 Host，不能由已保存的档位推断。 */
+function restrictPersistent(
+  view: ModelSelectionView,
+  supportedModels: readonly string[],
+): ModelSelectionView {
+  let changed = false;
+  const providers = view.providers.map((provider) => {
+    const responses =
+      provider.config.api?.type === "openai-responses" &&
+      !Object.keys(provider.config.api.headers ?? {}).length;
+    let modified = false;
+    const models = provider.models.map((model) => {
+      const { optionSpecs } = model.config;
+      const spec = optionSpecs?.reasoningLevel;
+      if (
+        !spec?.values?.includes("persistent") ||
+        (responses && supportedModels.includes(model.modelId))
+      )
+        return model;
+      modified = true;
+      const reasoningLevel = {
+        ...spec,
+        values: spec.values.filter((level) => level !== "persistent"),
+      };
+      return {
+        ...model,
+        config: { ...model.config, optionSpecs: { ...optionSpecs, reasoningLevel } },
+      };
+    });
+    if (!modified) return provider;
+    changed = true;
+    return { ...provider, models };
+  });
+  if (!changed) return view;
+
+  // 保留草稿与模型身份，但过期的档位必须重新选择，不能自动切到更低档位。
+  const filtered = { ...view, providers };
+  const unavailable = (selection: NonNullable<ModelSelectionView["effectiveSelection"]>) =>
+    selection.options?.reasoningLevel === "persistent" &&
+    !providers
+      .find((p) => p.providerId === selection.providerId)
+      ?.models.find((m) => m.modelId === selection.modelId)
+      ?.config.optionSpecs?.reasoningLevel?.values?.includes("persistent");
+  if (filtered.preferredSelection && unavailable(filtered.preferredSelection))
+    delete filtered.preferredSelection;
+  if (filtered.effectiveSelection && unavailable(filtered.effectiveSelection)) {
+    const { providerId, modelId } = filtered.effectiveSelection;
+    filtered.effectiveSelection = { providerId, modelId };
+    filtered.selectionIssue = "reasoning-level-not-supported";
+  }
+  return filtered;
+}
+
 /** 未确认 Codex 引擎时过滤订阅目录和隐含首选值；保留原意图，不自动切换计费来源。 */
 export function filterModelSelectionForExecutionEngine(
   view: ModelSelectionView,
   executionEngine: "zcode" | "codex" | null | undefined,
+  persistentModels: readonly string[] = [],
 ): ModelSelectionView {
+  view = restrictPersistent(view, executionEngine === "codex" ? persistentModels : []);
   if (executionEngine === "codex") return view;
   const providers = view.providers.filter(
     (provider) =>

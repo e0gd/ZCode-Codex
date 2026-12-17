@@ -1462,6 +1462,10 @@ exceptions:
       - apps/zcode-cli/packages/dynamic-workflow/src/analysis/causality-order-types.ts
       - apps/zcode-cli/packages/dynamic-workflow/src/analysis/flow-strands.ts
     reason: Admitted upstream analyzer files edited only to stop the workflow analysis from growing much faster than the script (callback bindings, loop regions, join control, flow strands); adopting apps/zcode-cli/packages/dynamic-workflow needs a separate module boundary refactor that first breaks its 24 internal import cycles.
+  - id: model-catalog-port-persistent-default-unmanaged-edit
+    rule: unmanaged-new-file
+    paths: [apps/zcode-cli/packages/bootstrap/src/app/model-catalog-port.ts]
+    reason: 已入库的模型目录端口复用 provider 的普通推理档位默认值规则，避免为工作流隐式启用 Persistent。端口与 Bootstrap 的模块边界保持原样。
   - id: off-peak-model-descriptor-unmanaged-edit
     rule: unmanaged-new-file
     paths: [apps/zcode-cli/packages/core/src/runtime/off-peak/model-binding.ts]

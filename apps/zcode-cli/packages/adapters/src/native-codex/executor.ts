@@ -2,9 +2,8 @@ import { startNativeAutomationBridge } from "./automation-bridge.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { ModelSelection, NativeCodexModelConfig, NativeCodexModelResolver, NativeCodexReasoningEffort, NativeTurnApproval, NativeTurnEvent, NativeTurnExecutor } from "@zcode/contracts";
-import type { Provider, ProviderModel } from "@zcode/provider";
-import { compileModelOptionMap } from "@zcode/model-option-map";
+import type { NativeCodexModelConfig, NativeCodexModelResolver, NativeTurnApproval, NativeTurnEvent, NativeTurnExecutor } from "@zcode/contracts";
+import { validNativeEffort } from "./model-config.js";
 import { startNativeCodexResponsesGuard, CodexConnection, NativeChildObserver, NativeNotificationBudget, nativeNotificationForDelivery, nativeToolTypes, nativeToolName, nativeToolInput, nativeToolOutput, identifier, record, type NativeChildRelation, type PendingNativeNotification, type RpcMessage } from "./connection.js";
 import { ASK_USER_QUESTION_TOOL_NAME, EXIT_PLAN_MODE_TOOL_NAME, ExitPlanModeInputSchema, NativeTokenUsageSnapshotSchema, nativeCodexErrorKind, nativeCodexErrorMessage, nativeCodexProviderErrorCode, nativeCodexProviderErrorMessage } from "@zcode/contracts";
 import { beginLocalNativeStage, observeLocalNativeStage, recordLocalNativeOutput } from "@zcode/contracts";
@@ -40,7 +39,6 @@ const abortError = () => Object.assign(new Error("Native Codex turn was cancelle
 const invalidRequestCode = -32600;
 const invalidParamsCode = -32602;
 const approvalFailureCode = -32603;
-const nativeEfforts = new Set<NativeCodexReasoningEffort>(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const nativeStreamFailureKinds = new Set(["responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"]);
 const nativeStructuredErrorKinds = new Set([...nativeStreamFailureKinds, "httpConnectionFailed", "activeTurnNotSteerable"]);
 const minimumHttpStatus = 100;
@@ -84,35 +82,6 @@ function nativeTurnError(value: unknown, fallbackMessage: string, source: "error
     nativeErrorSource: source, nativeErrorInherited: false,
     ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
   });
-}
-
-/** Convert already-authorized registry facts, never submission-supplied provider configuration. */
-export function resolveNativeCodexModelConfig(selection: ModelSelection, provider: Provider, model: ProviderModel): NativeCodexModelConfig {
-  if (selection.providerId !== provider.providerId || selection.modelId !== model.modelId) throw new Error("Native Codex provider/model lookup does not match the selection.");
-  const api = provider.config.api;
-  const access = provider.config.access;
-  const subscription = access.type === "codex-chatgpt";
-  if (subscription !== (selection.providerId === "chatgpt-subscription")) throw new Error("ChatGPT subscription authentication requires its protected provider identity.");
-  if (api.type !== "openai-responses") throw new Error("Native Codex requires a configured OpenAI Responses provider.");
-  if (!subscription && (access.type === "zhipu-account" || !access.apiKey?.trim())) throw new Error("Native Codex requires configured API-key authentication.");
-  if (api.headers && Object.keys(api.headers).length) throw new Error("Native Codex does not support this provider's custom headers.");
-  // 订阅目录的预算 1 只是 Registry 占位；API 模型才使用用户已有的上下文字段覆盖原生默认。
-  const contextWindow = subscription ? undefined : nativeContextWindow(model.config.properties.contextWindow);
-  const baseConfig: NativeCodexModelConfig = subscription ? { authMode: "chatgpt", modelId: model.modelId }
-    : { modelId: model.modelId, baseUrl: api.baseUrl, apiKey: access.apiKey, ...(contextWindow === undefined ? {} : { contextWindow }) };
-  const level = selection.options?.reasoningLevel;
-  if (level === undefined || !model.config.optionSpecs.reasoningLevel.values.includes(level)) throw new Error("Native Codex reasoning level is not supported by the selected model.");
-  // 使用 Provider 自己的选项映射；不能把 UI 档位当成 API effort，或静默丢掉其它 body 变更。
-  const patch = compileModelOptionMap(model.config.optionSpecs.reasoningLevel.map, "reasoningLevel").evaluate(level);
-  const keys = Object.keys(patch);
-  if (!keys.length && level === "disabled") return baseConfig;
-  // JsonValue 包含只读数组；先收窄为 unknown，避免 Array.isArray 无法排除 readonly 数组。
-  const reasoning: unknown = patch.reasoning;
-  if (keys.length !== 1 || !reasoning || Array.isArray(reasoning) || typeof reasoning !== "object" || !("effort" in reasoning) || Object.keys(reasoning).length !== 1 || typeof reasoning.effort !== "string" || !(subscription ? /^[a-z][a-z0-9_-]{0,31}$/u.test(reasoning.effort) : nativeEfforts.has(reasoning.effort))) {
-    throw new Error("Native Codex cannot represent the selected model's reasoning option mapping.");
-  }
-  const reasoningEffort = reasoning.effort as NativeCodexReasoningEffort;
-  return { ...baseConfig, reasoningEffort };
 }
 
 function nativePermission(permission: ExecuteInput["permission"]) {
@@ -612,12 +581,12 @@ export class NativeCodexExecutor implements NativeTurnExecutor {
       const baseUrl = subscription ? undefined : apiModel?.baseUrl ?? this.options.baseUrl;
       const effort = resolvedModel?.reasoningEffort;
       if (!/^[A-Za-z0-9_-]+$/.test(provider)) throw new Error("Invalid native Codex provider identifier.");
-      if (effort !== undefined && !(subscription ? /^[a-z][a-z0-9_-]{0,31}$/u.test(effort) : nativeEfforts.has(effort))) throw new Error("Unsupported native Codex reasoning effort.");
+      if (effort !== undefined && !validNativeEffort(effort, subscription)) throw new Error("Unsupported native Codex reasoning effort.");
       if (baseUrl) {
         const url = new URL(baseUrl);
         if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Native Codex base URL must not contain credentials or query parameters.");
       }
-      catalogPath = await prepareNativeContextCatalog(this.options, model, contextWindow, directory, input.signal, atomicWrite);
+      catalogPath = await prepareNativeContextCatalog(this.options, model, contextWindow, directory, input.signal, atomicWrite, effort);
       input.signal.throwIfAborted();
       responsesGuard = await startNativeCodexResponsesGuard(
         baseUrl, (this.options.env ?? process.env).ZCODE_RESPONSES_RELAY_HOST,

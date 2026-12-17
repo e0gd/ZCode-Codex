@@ -99,8 +99,17 @@ function genericModel(modelId: string): CatalogEntry {
   };
 }
 
-async function createNativeContextCatalog(runtime: CatalogRuntime, modelId: string, contextWindow: number): Promise<{ models: CatalogEntry[] }> {
-  const models = await bundledCatalog(runtime);
+function supportsPersistent(model: CatalogEntry): boolean {
+  const levels = model.supported_reasoning_levels;
+  return Array.isArray(levels) && levels.some(level =>
+    level !== null && typeof level === "object" && level.effort === "persistent");
+}
+
+export async function bundledPersistentModels(runtime: CatalogRuntime): Promise<string[]> {
+  return (await bundledCatalog(runtime)).filter(supportsPersistent).map(model => model.slug);
+}
+
+function createNativeContextCatalog(models: readonly CatalogEntry[], modelId: string, contextWindow: number): { models: CatalogEntry[] } {
   const namespace = /^[A-Za-z0-9_-]+\/([^/]+)$/u.exec(modelId)?.[1];
   const template = longestPrefix(models, modelId) ?? (namespace ? longestPrefix(models, namespace) : undefined);
   // 仅覆盖当前型号的容量；保留其原生能力和可用比例，别名也不改 API 请求里的型号。
@@ -117,10 +126,19 @@ export async function prepareNativeContextCatalog(
   directory: string,
   signal: AbortSignal,
   write: (path: string, value: unknown) => Promise<void>,
+  effort?: string,
 ): Promise<string | undefined> {
-  if (contextWindow === undefined) return undefined;
-  const catalog = await createNativeContextCatalog(runtime, modelId, contextWindow);
+  if (contextWindow === undefined && effort !== "persistent") return undefined;
+  const models = await bundledCatalog(runtime);
   signal.throwIfAborted();
+  // 旧 CLI 不理解 Persistent。容量可借用相似模板，但能力只能来自实际二进制中的精确型号。
+  if (effort === "persistent" && !models.some(model => model.slug === modelId && supportsPersistent(model))) {
+    throw Object.assign(new Error("Persistent requires a compatible Codex CLI and model."), {
+      code: "NATIVE_CODEX_PERSISTENT_UNAVAILABLE",
+    });
+  }
+  if (contextWindow === undefined) return undefined;
+  const catalog = createNativeContextCatalog(models, modelId, contextWindow);
   const path = join(directory, "turn-model-catalog.json");
   await write(path, catalog).catch(() => { throw nativeModelCatalogUnavailable(); });
   return path;

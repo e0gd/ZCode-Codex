@@ -21,6 +21,7 @@ import {
 } from "@/hooks/useModelSelectionView.js";
 import { submissionModeSchema } from "@zcode/shared/zcode-protocol-v4";
 import { prepareWorkspaceWithZCodeSessionService } from "@/hooks/useWorkspacePrepare.js";
+import { useZCodeTaskService } from "@/hooks/useZCodeTaskService.js";
 import { useZCodeSessionService } from "@/hooks/useZCodeSessionService.js";
 import { useSettings } from "@/hooks/useSettingService.js";
 import { parseModelPickerValue } from "@/lib/zcodeSessionProjection.js";
@@ -240,42 +241,41 @@ export function useDraftConfigControl(params: {
           }
         : loadedScope;
   let draft = currentState.draft;
-  const rawModelSelectionRead = useModelSelectionServiceView(
-    modelSelectionService,
+  const taskService = useZCodeTaskService(workspacePath, null, workspaceIdentity);
+  // 将离线能力探测纳入同一次 Host 读取。切换引擎、目标或档位时，已有读取代次会丢弃迟到结果；
+  // 首次加载、重读与保留目录都只消费过滤后的 View。
+  const scopedSelectionService = useMemo<IModelSelectionService | null>(() => {
+    if (!modelSelectionService) return null;
+    return {
+      onDidChange: modelSelectionService.onDidChange,
+      async getView(input) {
+        const view = await modelSelectionService.getView(input);
+        let persistentModels: readonly string[] = [];
+        if (
+          executionEngine === "codex" &&
+          agentStartupAllowed &&
+          view.providers.some((p) =>
+            p.models.some((m) =>
+              m.config.optionSpecs?.reasoningLevel?.values?.includes("persistent"),
+            ),
+          )
+        ) {
+          try {
+            persistentModels = (await taskService?.getCodexPersistentModels?.()) ?? [];
+          } catch {
+            // 旧 Host 可能没有此能力；普通档位仍应可选。
+          }
+        }
+        return filterModelSelectionForExecutionEngine(view, executionEngine, persistentModels);
+      },
+    };
+  }, [modelSelectionService, executionEngine, agentStartupAllowed, taskService]);
+  const modelSelectionRead = useModelSelectionServiceView(
+    scopedSelectionService,
     true,
     "remote-waiting",
-    {
-      selection: draft.modelSelection ?? null,
-    },
+    { selection: draft.modelSelection ?? null },
   );
-  const filteredRefresh = useCallback(async () => {
-    const result = await rawModelSelectionRead.refresh();
-    return result.kind === "ready"
-      ? { ...result, view: filterModelSelectionForExecutionEngine(result.view, executionEngine) }
-      : result;
-  }, [rawModelSelectionRead.refresh, executionEngine]);
-  const modelSelectionRead: ModelSelectionRead = {
-    ...rawModelSelectionRead,
-    refresh: filteredRefresh,
-    state:
-      rawModelSelectionRead.state.status === "ready"
-        ? {
-            ...rawModelSelectionRead.state,
-            view: filterModelSelectionForExecutionEngine(
-              rawModelSelectionRead.state.view,
-              executionEngine,
-            ),
-          }
-        : rawModelSelectionRead.state.status === "loading" && rawModelSelectionRead.state.catalog
-          ? {
-              ...rawModelSelectionRead.state,
-              catalog: filterModelSelectionForExecutionEngine(
-                rawModelSelectionRead.state.catalog,
-                executionEngine,
-              ),
-            }
-          : rawModelSelectionRead.state,
-  };
   const modelSelectionView =
     modelSelectionRead.state.status === "ready" ? modelSelectionRead.state.view : null;
   if (currentState.initialization === "new-task" && !draft.mode && modelSelectionView) {

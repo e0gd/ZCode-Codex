@@ -10,7 +10,7 @@ capacity and catalog path apply at process launch and thread start/resume. The
 catalog is scoped to one turn, reused for legacy provider-alias reconnects, and
 removed after execution. The source is a bounded in-memory cache for one installed
 binary identity. Failures are reported before sending input. Missing capacity and
-managed ChatGPT subscription do not use this path. Native usable percentages,
+managed ChatGPT subscription do not write overrides. Native usable percentages,
 compaction policy, TOML, thread identity and actual request model ID are preserved.
 Only exact current-parent thread/turn tokenUsage updates cross the native port as
 validated bounded scalar snapshots. Last usage is context occupancy; cumulative
@@ -190,3 +190,22 @@ native relations and execution arguments remain untouched; restoration republish
 through the same boundary without recursive decoding. Core persists the resulting
 display values for both desktop continuous and mobile replayable clients. Existing
 Core history is not rewritten. See the native executor spec for bounds and evidence.
+
+## Persistent effort capability
+
+The installed Codex executable, not a provider string or a version comparison,
+owns Persistent support. Use the existing bounded offline bundled catalog and
+its binary-identity cache. Only exact model IDs declaring the effort qualify;
+context-window template matching never grants the capability. Account turns
+also require the live subscription model/list check. Check at dispatch even
+without a context-window override; fail before sending any input, never downshift.
+
+    Host runtime/capabilities (opt-in) -> installed CLI -> model IDs only
+    desktop / Web draft -> intersect with provider levels and project engine
+    frozen selection -> CLI recheck -> account check if needed -> turn/start
+
+The probe must not sign in, contact a model, or return paths or prompts. Old
+Hosts and failed probes expose no Persistent level. Only a current Host's
+selection read may update the composer. Keep the saved intent; a previously
+selected unsupported level requires explicit reselection. No new session
+events, persistence or stream/replay semantics are introduced.

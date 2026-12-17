@@ -5,3 +5,9 @@ export async function observeCodexAccount(account: NativeCodexAccountPort): Prom
   const state = await account.command({ action: "read" });
   return state.status;
 }
+
+/** Only a requested capability returns model IDs; absent means unsupported. */
+export const persistentCapabilityExample = {
+  request: { includeCodexPersistentModels: true },
+  response: { codexPersistentModels: ["example-supported-model"] },
+} as const;

@@ -1,5 +1,6 @@
 import { ModelErrorCode, ModelProtocolError } from "@zcode/contracts";
 import {
+  defaultReasoningEffort,
   normalizeModelSelection,
   type ModelSelection,
   type Provider,
@@ -45,7 +46,7 @@ export function completeAuxiliaryRegistryModelSelection(
   selection: ModelSelection,
 ): ModelSelection {
   const model = registry.getModel(selection.providerId, selection.modelId);
-  const reasoningLevel = model?.config.optionSpecs.reasoningLevel.values[0];
+  const reasoningLevel = model?.config.optionSpecs.reasoningLevel.values.find(level => level !== "persistent");
   if (!reasoningLevel) return selection;
   return {
     providerId: selection.providerId,
@@ -193,7 +194,7 @@ function toModelOption(provider: Provider, model: ProviderModel): ZCodeModelOpti
     maxOutputTokens: optionSpecs.maxOutputTokens.max,
     reasoning: {
       levels: reasoning.values.map((level) => ({ value: level, label: level })),
-      defaultLevel: reasoning.values.at(-1),
+      defaultLevel: defaultReasoningEffort(reasoning.values),
     },
     properties: {
       inputFormat: properties.inputFormat,

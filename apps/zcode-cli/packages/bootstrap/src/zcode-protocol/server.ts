@@ -10,6 +10,7 @@ import {
   zcodeWorkspaceCancelGenerateTextParamsSchema,
   zcodeWorkspaceHookTrustGrantParamsSchema,
 } from "@zcode/shared";
+import { getNativeCodexPersistentModels } from "@zcode/adapters/native-codex";
 import type { BrowserControlPort } from "@zcode/contracts";
 import type {
   McpElicitationRequest,
@@ -897,6 +898,9 @@ export class ZCodeProtocolAgentServer {
           historyFirst: true,
           sessionDirectorySource: true,
           residentRowsRange: true,
+          ...(params.includeCodexPersistentModels
+            ? { codexPersistentModels: await getNativeCodexPersistentModels(this.context.deps.env) }
+            : {}),
           genUiContext: true,
         };
       }

@@ -4,6 +4,8 @@ import {
   ModelOptionSpecsConfig,
   ModelPropertiesConfig,
   ProviderRegistry,
+  completeNewModelSelection,
+  resolveInitialModelSelection,
 } from "@zcode/provider";
 import {
   listRegistryBackedModels,
@@ -37,6 +39,31 @@ describe("listRegistryBackedModels", () => {
       ["Provider A", { providerId: "provider-a", modelId: "model-a" }],
       ["Provider A", { providerId: "provider-a", modelId: "model-b" }],
     ]);
+  });
+
+  it("never implicitly starts Persistent when it is appended after the normal levels", () => {
+    const config = new ModelConfig({
+      properties: completeModelProperties(),
+      optionSpecs: new ModelOptionSpecsConfig({
+        reasoningLevel: { values: ["low", "max", "persistent"], map: '{"reasoning":{"effort":reasoningLevel}}' },
+        maxOutputTokens: { max: 32000, map: "{}" },
+      }),
+    });
+    const pick = { providerId: "provider-a", modelId: "model-a" };
+    const registry = new ProviderRegistry([{
+      providerId: pick.providerId, config: createApiKeyProviderConfig({ models: [pick.modelId] }),
+      models: [{ modelId: pick.modelId, config }],
+    }]);
+    const view = registry.getView();
+    expect(completeNewModelSelection(view, pick)?.options?.reasoningLevel).toBe("max");
+    expect(listRegistryBackedModels(registry)[0]?.reasoning?.defaultLevel).toBe("max");
+    expect(resolveInitialModelSelection({ registry: view })).toMatchObject({
+      selection: { options: { reasoningLevel: "max" } },
+    });
+    const explicit = { ...pick, options: { reasoningLevel: "persistent" } };
+    expect(resolveInitialModelSelection({ registry: view, configuredDefault: explicit })).toEqual({
+      source: "configured-default", selection: explicit,
+    });
   });
 
   it("主动选择复用 Registry 的 Model Option 校验", () => {

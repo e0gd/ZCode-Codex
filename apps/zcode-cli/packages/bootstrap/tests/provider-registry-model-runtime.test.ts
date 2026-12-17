@@ -105,6 +105,24 @@ function captureRuntime(registry: ProviderRegistry) {
 }
 
 describe("ApiProviderModelRuntime", () => {
+  it("does not send a cached Codex Persistent preference as an SDK effort", () => {
+    const candidate = provider("api", createApiKeyProviderConfig({
+      apiFormat: "openai-responses", apiKey: "test", baseURL: "https://example.test/v1", models: ["model-a"],
+    }));
+    const registry = new ProviderRegistry([{ ...candidate, models: [{ modelId: "model-a", config: new ModelConfig({
+      ...modelConfig().toJSON(),
+      optionSpecs: new ModelOptionSpecsConfig({
+        reasoningLevel: { values: ["high", "persistent"], map: '{"reasoning":{"effort":reasoningLevel}}' },
+        maxOutputTokens: { max: 32000, map: "{}" },
+      }),
+    }) }] }]);
+    const { runtime, created } = captureRuntime(registry);
+    const pick = { ...selection("api"), options: { reasoningLevel: "persistent" } };
+    expect(runtime.resolveNativeCodexModel(pick)).toMatchObject({ reasoningEffort: "persistent" });
+    expect(() => runtime.modelFactory({ selection: pick })).toThrow("Persistent");
+    expect(created).toEqual([]);
+  });
+
   it("rejects a subscription selection in the ZCode API engine without constructing an SDK model", () => {
     const subscription = provider("chatgpt-subscription", new ProviderConfig({
       group: "standard-personal", access: new CodexChatGPTAccessConfig(),
@@ -124,7 +142,7 @@ describe("ApiProviderModelRuntime", () => {
     });
     const registry = new ProviderRegistry([nativeProvider("first", "dummy-first")]);
     const { created, runtime } = captureRuntime(registry);
-    expect(runtime.resolveNativeCodexModel(selection("first"))).toEqual({ modelId: "model-a", baseUrl: "https://first.example.test/v1", apiKey: "dummy-first", reasoningEffort: "high" });
+    expect(runtime.resolveNativeCodexModel(selection("first"))).toEqual({ modelId: "model-a", contextWindow: 200_000, baseUrl: "https://first.example.test/v1", apiKey: "dummy-first", reasoningEffort: "high" });
     registry.replace([nativeProvider("second", "dummy-second")], "selection changed");
     expect(runtime.resolveNativeCodexModel({ ...selection("second"), options: { reasoningLevel: "low" } })).toMatchObject({ apiKey: "dummy-second", baseUrl: "https://second.example.test/v1", reasoningEffort: "low" });
     expect(() => runtime.resolveNativeCodexModel(selection("first"))).toThrow("不存在 Provider");
@@ -137,7 +155,7 @@ describe("ApiProviderModelRuntime", () => {
     const map = 'reasoningLevel == "disabled" ? {} : {"reasoning":{"effort":reasoningLevel == "high" ? "xhigh" : reasoningLevel}}';
     const config = new ModelConfig({ ...modelConfig().toJSON(), optionSpecs: new ModelOptionSpecsConfig({ reasoningLevel: { values: ["disabled", "low", "high", "xhigh"], map }, maxOutputTokens: { max: 32000, map: "{}" } }) });
     const { runtime, created } = captureRuntime(new ProviderRegistry([{ ...responses, models: [{ modelId: "model-a", config }] }]));
-    expect(runtime.resolveNativeCodexModel({ ...selection("mapped"), options: { reasoningLevel: level } })).toEqual({ modelId: "model-a", baseUrl: "https://mapped.example.test/v1", apiKey: "dummy", ...(level === "disabled" ? {} : { reasoningEffort: level === "high" ? "xhigh" : level }) });
+    expect(runtime.resolveNativeCodexModel({ ...selection("mapped"), options: { reasoningLevel: level } })).toEqual({ modelId: "model-a", contextWindow: 200_000, baseUrl: "https://mapped.example.test/v1", apiKey: "dummy", ...(level === "disabled" ? {} : { reasoningEffort: level === "high" ? "xhigh" : level }) });
     expect(created).toEqual([]);
   });
 

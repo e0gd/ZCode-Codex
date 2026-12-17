@@ -26,6 +26,7 @@ const values = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
   "extra-high",
   "extra_high",
   "default",

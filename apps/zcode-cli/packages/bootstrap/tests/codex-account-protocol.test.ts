@@ -3,6 +3,22 @@ import { codexAccountStateSchema, zcodeProtocolMethods } from "@zcode/shared";
 import { ZCodeProtocolAgentServer } from "../src/zcode-protocol/server.js";
 
 describe("Codex subscription control boundary", () => {
+  it("only probes Persistent on request and keeps a missing CLI independent of account login", async () => {
+    const createZCodeApp = vi.fn(() => { throw new Error("must not create a project"); });
+    const codexAccount = vi.fn(() => { throw new Error("must not access the account"); });
+    const server = new ZCodeProtocolAgentServer({ createZCodeApp, codexAccount, env: { ZCODE_CODEX_BINARY: "invalid" } });
+    try {
+      const method = zcodeProtocolMethods.runtimeCapabilities;
+      const basic = await server.handleMessage({ id: 1, method, params: {} });
+      expect(basic).toMatchObject({ result: { historyFirst: true } });
+      expect(basic).not.toHaveProperty("result.codexPersistentModels");
+      const probe = await server.handleMessage({ id: 2, method, params: { includeCodexPersistentModels: true } });
+      expect(probe).toMatchObject({ result: { codexPersistentModels: [] } });
+      expect(createZCodeApp).not.toHaveBeenCalled();
+      expect(codexAccount).not.toHaveBeenCalled();
+    } finally { await server.shutdown(); server.disposeProjections(); }
+  });
+
   it("routes safe commands without constructing a project/session runtime", async () => {
     const createZCodeApp = vi.fn(() => { throw new Error("must not create a project"); });
     const codexAccount = vi.fn(async () => ({ status: "signed-out" as const, models: [] }));

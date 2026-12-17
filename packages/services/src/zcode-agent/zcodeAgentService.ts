@@ -4722,6 +4722,16 @@ export function createZCodeAgentService(
       return client.request(V4_METHODS.sessionDataPurge, params, v4SessionDataPurgeResultSchema);
     },
 
+    async getCodexPersistentModels() {
+      const client = await getPluginManagementClient();
+      const capabilities = await client.request(
+        zcodeProtocolMethods.runtimeCapabilities,
+        { includeCodexPersistentModels: true },
+        zcodeRuntimeCapabilitiesSchema,
+      );
+      return capabilities.codexPersistentModels ?? [];
+    },
+
     async codexAccount(params) {
       // 管理面进程唯一持有 pending login；切换活动项目不能中断设备授权。
       const client = await getPluginManagementClient();

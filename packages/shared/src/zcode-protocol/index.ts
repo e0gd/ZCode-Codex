@@ -144,6 +144,8 @@ export const ZCODE_PROTOCOL_VERSION = 1 as const;
 // V4 wire 与 legacy 主协议并存；禁止为了 V4 physical framing 改写 legacy 版本。
 export const ZCODE_PROTOCOL_V4_WIRE_VERSION = 3 as const;
 export const zcodeRuntimeCapabilitiesSchema = z.object({
+  /** 仅显式查询时返回，缺失或空数组不代表可以启动 Persistent。 */
+  codexPersistentModels: z.array(z.string().min(1).max(256)).max(512).optional(),
   sessionDirectorySource: z.boolean().optional(),
   sessionWorkspaceRouting: z.boolean().optional(),
   genUiContext: z.boolean().optional(),
@@ -154,6 +156,7 @@ export const zcodeRuntimeCapabilitiesSchema = z.object({
 });
 export const zcodeRuntimeCapabilitiesParamsSchema = z
   .object({
+    includeCodexPersistentModels: z.boolean().optional(),
     hostCapabilities: z
       .object({
         sessionDirectorySource: z.boolean().optional(),

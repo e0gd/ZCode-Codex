@@ -24,6 +24,7 @@ ZCode-Codex 是集成 Codex 的 [ZCode](https://github.com/zai-org/ZCode) AI 编
 - **桌面与网页／手机接续同一会话**：先在修改版桌面创建 Codex 项目，再从连接该桌面的官网网页／手机端继续对话，在该项目内新建任务也沿用 Codex。官网目前无法创建 Codex 项目或调整本分支新增设置，详见[网页／手机限制](#官网网页手机端的限制)。
 - **子 Agent 进展可见**：Codex 派生子 Agent 后，沿用现有提示、输入区机器人按钮、后台列表和只读子会话查看进展。桌面设置提供自动派生开关，默认关闭；保存后桌面和连接的网页／手机会话均在下一轮生效。它控制派生策略，不设置并发数量，详见[子 Agent 协作](#开启-codex-子-agent-并行协作)。
 - **沿用已有输入与确认流程**：文本、图片、工具审批和结构化提问进入 ZCode 现有界面；选项问题显示按钮，自由文本问题显示输入框，等待用户明确回答。
+- **持续执行（Persistent，源码版）**：仅在 Codex 项目中提供。执行端的官方 CLI 必须在内置目录中为当前模型声明 `persistent`。ChatGPT 订阅还需账号目录支持；Responses API 模型可在“管理模型”中把 `persistent` 加到推理档位末尾，保留原默认值。详见[配置和验证方法](docs/runtime-tools/native-codex-executor.md#official-persistent-mode)。
 - **独立的 Codex 运行配置**：按需查找并启动单独安装的官方 Codex CLI，使用隔离的数据与配置目录，不覆盖用户已有的 Codex 配置或凭据。
 
 详见 [使用说明与限制](NATIVE_CODEX.md) 和 [验证记录](docs/testing/native-codex-validation.md)。这是社区 Fork，与上游 ZCode 和 OpenAI 官方发行版分开维护。

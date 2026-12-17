@@ -531,6 +531,7 @@ export async function executeNativeTurn(
       NATIVE_CODEX_EVENT_BACKLOG_LIMIT: "Codex event delivery exceeded its memory budget. Inspect the thread before continuing; the input was not replayed.",
       NATIVE_CODEX_AUTH_SOURCE_MISMATCH: "Create a new task to switch between an API provider and ChatGPT subscription. Your existing task history is preserved.",
       NATIVE_CODEX_SUBSCRIPTION_AUTH_REQUIRED: "Sign in to ChatGPT subscription in Manage Models, then try again.",
+      NATIVE_CODEX_PERSISTENT_UNAVAILABLE: "Persistent is unavailable for this Codex CLI and model. Update Codex on the executing Host or select a different effort.",
       NATIVE_CODEX_MODEL_CATALOG_UNAVAILABLE: "Could not prepare the Codex model catalog. Update the official Codex CLI and check the selected model settings.",
       NATIVE_CODEX_SUBSCRIPTION_MODEL_UNAVAILABLE: "This model or reasoning level is unavailable for ChatGPT subscription. Refresh the subscription model list in Manage Models and select an available model.",
     };

@@ -6,7 +6,9 @@ import type { NativeCodexModelResolver, NativeTurnExecutor } from "@zcode/contra
 import { NativeCodexAccountController, type NativeCodexAccountOptions } from "./account.js";
 import type { NativeCodexResourceSnapshot, NativeCodexTurnPreferences } from "./contract.js";
 import { NativeCodexExecutor, pathKey, validateMcpOverrides, type NativeCodexOptions } from "./executor.js";
-export { NativeCodexExecutor, resolveNativeCodexModelConfig } from "./executor.js";
+import { bundledPersistentModels } from "./context-catalog.js";
+export { NativeCodexExecutor } from "./executor.js";
+export { resolveNativeCodexModelConfig } from "./model-config.js";
 export type { NativeCodexOptions } from "./executor.js";
 export { NativeCodexAccountController } from "./account.js";
 export type { NativeCodexAccountOptions } from "./account.js";
@@ -108,6 +110,19 @@ export function resolveNativeCodexHome(env: NodeJS.ProcessEnv = process.env): st
   const home = env.ZCODE_CODEX_HOME ?? join(dataBase, ".zcode", "codex-home");
   if (!isAbsolute(home)) throw new Error("ZCODE_CODEX_HOME must be an absolute independent data directory.");
   return home;
+}
+
+/** Offline capability discovery only. Never reveal executable paths or catalog contents to the client. */
+export async function getNativeCodexPersistentModels(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  try {
+    const binaryPath = await discoverNativeCodexBinary({ env });
+    const codexHome = resolveNativeCodexHome(env);
+    await mkdir(codexHome, { recursive: true, mode: 0o700 });
+    return await bundledPersistentModels({ binaryPath, codexHome, env });
+  } catch {
+    // 未安装或旧版 CLI 不支持离线目录，不影响其他推理档位。
+    return [];
+  }
 }
 
 /** Lazy account owner; construction discovers the binary but never logs in or executes a model. */

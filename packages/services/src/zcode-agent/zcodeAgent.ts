@@ -687,6 +687,7 @@ export interface IZCodeAgentService {
   purgeSessionData?(
     params: V4SessionDataParams & { workspace: ZCodeAgentWorkspaceTarget },
   ): Promise<V4SessionDataPurgeResult>;
+  getCodexPersistentModels?(): Promise<readonly string[]>;
   codexAccount?(params: CodexAccountCommand): Promise<CodexAccountState>;
   getTaskTokenUsage(params: ZCodeAgentTaskTokenUsageParams): Promise<ZCodeTaskTokenUsageResult>;
   readSession(params: ZCodeAgentReadSessionParams): Promise<ZCodeSessionStateSnapshot>;

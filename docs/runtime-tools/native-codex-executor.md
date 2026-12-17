@@ -66,3 +66,30 @@ representation, with no second upstream request. The relay owns this encoding
 step. Session history, transport selection and retry policy stay with the native
 engine. Verification covers both first-turn and continued payloads, declared
 content length and encoding, and header and completion timing.
+
+### Official Persistent mode
+
+Use the official Codex CLI on the **executing Host**, not necessarily the client.
+Run `codex debug models --bundled` with the same executable selected by ZCode
+(`ZCODE_CODEX_BINARY` if set). The exact model must list `persistent` in
+`supported_reasoning_levels[].effort`. Upgrade the CLI and reopen the project if
+needed. A missing executable, an old CLI, a prefix alias or a provider option
+alone is not evidence of support.
+
+- **ChatGPT subscription:** refresh the official model list. The account must
+  also offer the level on that model.
+- **Responses API:** in Settings → Manage Models, add `persistent` to that
+  model's ordered reasoning levels if absent, preserving the order of all existing levels.
+  Model selection still defaults to the last ordinary level; Persistent requires
+  an explicit choice and is not selected merely because it was appended.
+  Its option mapping must produce only `{"reasoning":{"effort":"persistent"}}`
+  for this selection (for example `{"reasoning":{"effort":reasoningLevel}}`).
+  ZCode never rewrites personal provider settings.
+- Choose **persistent** in a Codex project. The CLI implements the mode; this
+  is not a prompt template, a provider-side effort guarantee or a scheduled job.
+
+Acceptance: on desktop and Web, verify a supported CLI and configured model
+offer Persistent and retain it on refresh. Switch to a non-Codex project or
+an unsupported Host: the level disappears from the picker and cycle shortcut,
+and a stale selection cannot be submitted until reselected. Replacing the CLI
+after selection must still prevent dispatch. Ordinary efforts must keep working.

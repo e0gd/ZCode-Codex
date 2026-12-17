@@ -157,6 +157,16 @@ describe("createModelCatalogPort", () => {
     });
   });
 
+  it("does not treat the opt-in Persistent mode as a default effort", () => {
+    const { registry } = fakeRegistry([{ providerId: "api", models: [
+      { modelId: "normal", reasoningLevels: ["high", "persistent"] },
+      { modelId: "opt-in", reasoningLevels: ["persistent"] },
+    ] }]);
+    const [normal, optIn] = createModelCatalogPort({ registry, currentSelection: () => undefined }).listModels();
+    expect(normal?.defaultReasoningLevel).toBe("high");
+    expect(optIn).not.toHaveProperty("defaultReasoningLevel");
+  });
+
   it("a model with no reasoning levels gets an empty array and no default", () => {
     // 空数组而不是缺席（端口契约），而默认档位整个键不出——一个 `defaultReasoningLevel:
     // undefined` 读起来像「有默认但没算出来」。
